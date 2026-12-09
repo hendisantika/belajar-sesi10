@@ -31,13 +31,27 @@ for s in $INFRA $BUSINESS $EDGE; do
   port_in_use "${s##*:}" && fail "Port ${s##*:} (${s%%:*}) sudah dipakai. Jalankan ./stop-all.sh dulu."
 done
 
-# 1. Build
+# 1. Kunci RSA JWT (Sesi 10) + build
 mkdir -p "$LOG_DIR"
+if [ ! -f "$ROOT/auth-service/src/main/resources/keys/private.pem" ]; then
+  info "Membuat pasangan kunci RSA untuk JWT..."
+  "$ROOT/generate-keys.sh" >/dev/null || fail "Gagal membuat kunci RSA (butuh openssl)"
+  ok "Kunci RSA dibuat (src/main/resources/keys/, tidak di-commit)"
+fi
 need_build=false
 [ "${1:-}" = "--build" ] && need_build=true
 for s in $INFRA $BUSINESS $EDGE; do
   n="${s%%:*}"
   ls "$ROOT/$n"/target/"$n"-*.jar >/dev/null 2>&1 || need_build=true
+done
+# jar lama tanpa kunci (atau kunci sudah dirotasi) -> build ulang agar public key ikut ke jar
+for n in auth-service journal-service report-service; do
+  jar="$(ls "$ROOT/$n"/target/"$n"-*.jar 2>/dev/null | head -1)"
+  [ -n "$jar" ] || continue
+  if ! unzip -p "$jar" BOOT-INF/classes/keys/public.pem 2>/dev/null \
+      | cmp -s - "$ROOT/$n/src/main/resources/keys/public.pem"; then
+    need_build=true
+  fi
 done
 if $need_build; then
   info "Build semua module (tanpa test)..."
@@ -99,10 +113,14 @@ for svc in auth-service journal-service report-service; do
 done
 ok "Gateway siap me-routing"
 
-# 5. Tunggu report-service bisa memanggil journal-service (OpenFeign via Eureka)
+# 5. Tunggu report-service bisa memanggil journal-service (OpenFeign via Eureka).
+#    Sesi 10: endpoint laporan butuh JWT -> ambil token langsung dari auth-service (bukan lewat gateway).
 info "Menunggu report-service menemukan journal-service..."
+TOKEN="$(curl -s -u sari:secret -X POST http://localhost:8081/api/v1/auth/token | sed -E 's/.*"accessToken":"([^"]+)".*/\1/')"
+[ -n "$TOKEN" ] || fail "Tidak bisa mendapatkan token dari auth-service"
 i=0
-until curl -s 'http://localhost:8083/api/v1/reports/trial-balance?asOf=2026-11-30' | grep -q '"source":"LIVE"'; do
+until curl -s -H "Authorization: Bearer $TOKEN" 'http://localhost:8083/api/v1/reports/trial-balance?asOf=2026-11-30' \
+    | grep -q '"source":"LIVE"'; do
   [ "$i" -ge "$TIMEOUT" ] && fail "report-service belum bisa memanggil journal-service setelah ${TIMEOUT} detik"
   sleep 5; i=$((i + 5))
 done
@@ -118,11 +136,12 @@ Semua service berjalan:
   journal-service http://localhost:8082
   report-service  http://localhost:8083
 
-Coba:
-  curl -u budi:secret http://localhost:8080/api/v1/auth/me
-  curl -i "http://localhost:8080/api/v1/reports/trial-balance?asOf=2026-11-30"   # lihat X-Correlation-Id
-  curl http://localhost:8080/actuator/circuitbreakers
-  ./scenario-test.sh                       # Step 10: uji correlation ID, idempotency & kegagalan terarah
+Coba (user lab: budi/rina/sari/admin/dedi/andi, password: secret):
+  TOKEN=\$(curl -s -u budi:secret -X POST http://localhost:8080/api/v1/auth/token | jq -r .accessToken)
+  curl -H "Authorization: Bearer \$TOKEN" http://localhost:8080/api/v1/auth/me
+  curl -i http://localhost:8080/api/v1/journals                                  # 401 tanpa token
+  curl -H "Authorization: Bearer \$TOKEN" http://localhost:8080/api/v1/journals   # 200
+  ./scenario-test.sh                       # Step 10: bukti 401/403, matriks akses, BOLA -> docs/sesi10-test-result.md
 
 Log: logs/<service>.log   |   Stop: ./stop-all.sh [--db]
 EOF

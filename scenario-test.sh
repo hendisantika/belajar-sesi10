@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
-# Step 10 Sesi 9: uji end-to-end lewat gateway, hasilnya ditulis ke docs/sesi9-test-result.md
-#   1. Correlation ID: satu ID terlihat di respons & log gateway, report-service, journal-service
-#   2. Idempotency: posting yang sama dua kali (Idempotency-Key sama) -> respons sama, GL tetap satu mutasi
-#   3. HTTP client: report-service -> journal-service (OpenFeign & HTTP Service Client)
-#   4. Kegagalan terarah: journal-service mati -> snapshot / 503; report-service mati -> fallback 503 gateway
-#   5. Status circuit breaker (actuator gateway & report-service)
-# Prasyarat: ./start-all.sh sudah berjalan. Service yang dimatikan akan dinyalakan lagi di akhir.
+# Sesi 10 Step 10: uji end-to-end keamanan lewat gateway, hasilnya ditulis ke docs/sesi10-test-result.md
+#   1. Token: POST /api/v1/auth/token (HTTP Basic) -> JWT RS256, isi payload (iss, sub, aud, exp, roles, company_id)
+#   2. Alur slide "Uji End-to-End": 401 tanpa token, 200 auditor baca, 403 auditor tulis, 201 accountant,
+#      403 accountant approve, 204 approver lain, 200 posting
+#   3. Matriks akses role x endpoint (bukti 401/403)
+#   4. Validasi token: diubah satu karakter, alg none, issuer lain, audience lain, kedaluwarsa -> 401
+#   5. Broken Object Level Authorization (OWASP API1): id jurnal perusahaan lain -> 404
+#   6. Segregation of duties: pembuat jurnal tidak boleh menyetujui jurnalnya sendiri -> 403
+#   7. Audit trail (AUDITOR read-only) & token relay report-service -> journal-service
+# Prasyarat: ./start-all.sh sudah berjalan (kunci RSA dibuat otomatis oleh ./generate-keys.sh).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 GW="${GATEWAY_URL:-http://localhost:8080}"
-OUT="$ROOT/docs/sesi9-test-result.md"
-LOG_DIR="$ROOT/logs"
+API="$GW/api/v1"
+OUT="$ROOT/docs/sesi10-test-result.md"
+PRIVATE_KEY="$ROOT/auth-service/src/main/resources/keys/private.pem"
 TODAY="$(TZ=Asia/Jakarta date +%F)"
-# service yang dinyalakan ulang harus memakai port PostgreSQL yang sama dengan start-all.sh
-export DB_PORT="${DB_PORT:-$(docker port autochem-postgres-sesi10 5432 2>/dev/null | head -1 | awk -F: '{print $NF}')}"
-export DB_PORT="${DB_PORT:-5432}"
 RUN_ID="$(date +%H%M%S)"
-CID="demo-sesi9-$RUN_ID"
 PASS=0; FAIL=0
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 command -v jq >/dev/null || { echo "butuh jq"; exit 1; }
+command -v openssl >/dev/null || { echo "butuh openssl"; exit 1; }
 curl -sf "$GW/actuator/health" >/dev/null || { echo "gateway belum jalan, jalankan ./start-all.sh"; exit 1; }
 
 md()    { printf '%s\n' "$*" >>"$OUT"; }
@@ -31,176 +32,270 @@ check() { # check "deskripsi" kondisi(0/1)
   else FAIL=$((FAIL + 1)); md "- ❌ $1"; printf ' \033[1;31m✘\033[0m %s\n' "$1"; fi
 }
 is() { [ "$1" = "$2" ] && echo 0 || echo 1; }
-stop_service() {
-  local n="$1" pid
-  pid="$(cat "$LOG_DIR/$n.pid" 2>/dev/null)"
-  [ -n "$pid" ] && kill "$pid" 2>/dev/null
-  while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; do sleep 1; done
+
+# http METHOD URL TOKEN [JSON] -> status code; body di $TMP/body, header di $TMP/headers
+http() {
+  local method="$1" url="$2" token="${3:-}" data="${4:-}" args=()
+  [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
+  [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
+  curl -s -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' -X "$method" "${args[@]}" "$url"
 }
-start_service() {
-  local n="$1" p="$2" jar
-  jar="$(ls "$ROOT/$n"/target/"$n"-*.jar | head -1)"
-  (cd "$ROOT/$n" && exec nohup java -jar "$jar" </dev/null >>"$LOG_DIR/$n.log" 2>&1) &
-  echo $! >"$LOG_DIR/$n.pid"
-  until curl -sf "http://localhost:$p/actuator/health" >/dev/null; do
-    kill -0 "$(cat "$LOG_DIR/$n.pid")" 2>/dev/null || { echo "$n gagal start (log: logs/$n.log)"; exit 1; }
-    sleep 2
-  done
+token() { curl -s -u "$1:secret" -X POST "$API/auth/token" | jq -r .accessToken; }
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+payload() { echo "$1" | cut -d. -f2 | tr '_-' '/+' | awk '{l=length($0)%4; if(l==2)$0=$0"=="; else if(l==3)$0=$0"="; print}' | openssl base64 -d -A 2>/dev/null; }
+# Token buatan sendiri (hanya untuk uji negatif): ditandatangani private key lab, claim bisa diatur
+forge() { # forge '<payload json>'
+  local h p s
+  h="$(printf '{"kid":"autochem-key-1","alg":"RS256"}' | b64url)"
+  p="$(printf '%s' "$1" | b64url)"
+  s="$(printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -sign "$PRIVATE_KEY" -binary | b64url)"
+  echo "$h.$p.$s"
+}
+journal_json() {
+  printf '{"entryDate":"%s","description":"%s","lines":[{"accountCode":"6201","debit":%s},{"accountCode":"1101","credit":%s}]}' \
+    "$TODAY" "$1" "$2" "$2"
+}
+create_journal() { # create_journal TOKEN DESKRIPSI NILAI -> id
+  http POST "$API/journals" "$1" "$(journal_json "$2" "$3")" >/dev/null; jq -r .id "$TMP/body"
 }
 
-# Pastikan gateway sudah menemukan journal-service & report-service di Eureka. Probe lewat route kontrak
-# OpenAPI yang tidak memakai circuit breaker, supaya 503 saat registry belum siap tidak membuat journalCB/reportCB OPEN.
-for svc in journal-service report-service; do
+# ---------------------------------------------------------------- 0. Kesiapan
+for svc in auth-service journal-service report-service; do
   i=0
   until [ "$(curl -s -o /dev/null -w '%{http_code}' "$GW/$svc/openapi.yml")" = 200 ]; do
     [ "$i" -ge 120 ] && { echo "gateway belum menemukan $svc di Eureka"; exit 1; }
     sleep 3; i=$((i + 3))
   done
 done
-
-# Circuit breaker gateway yang masih OPEN (mis. sisa run sebelumnya, bagian 5) menolak semua request.
-# Tunggu wait-duration-in-open-state (20s) agar request berikutnya masuk HALF_OPEN.
 if curl -s "$GW/actuator/circuitbreakers" | jq -e '[.circuitBreakers[].state] | index("OPEN")' >/dev/null; then
-  echo "Circuit breaker gateway masih OPEN, menunggu 21 detik..."
-  sleep 21
+  echo "Circuit breaker gateway masih OPEN, menunggu 21 detik..."; sleep 21
 fi
-
-# Pastikan report-service sudah menemukan journal-service di Eureka sebelum mulai menguji
-i=0
-until curl -s "$GW/api/v1/reports/trial-balance?asOf=2026-11-30" | grep -q '"source":"LIVE"'; do
-  [ "$i" -ge 120 ] && { echo "report-service belum bisa memanggil journal-service"; exit 1; }
-  sleep 5; i=$((i + 5))
-done
 
 mkdir -p "$ROOT/docs"
 cat >"$OUT" <<EOF
-# Hasil Uji Sesi 9 — Gateway, OpenFeign, Resilience & Idempotency
+# Hasil Uji Sesi 10 — Spring Security, JWT, RBAC & OWASP
 
 Dijalankan: $(TZ=Asia/Jakarta date '+%d-%m-%Y %H:%M:%S %Z') lewat \`./scenario-test.sh\` terhadap stack lokal
 (\`./start-all.sh\`: config-server, eureka, auth/journal/report-service, gateway, PostgreSQL).
-Semua request lewat gateway \`$GW\`.
+Semua request lewat gateway \`$GW\`. User lab (password \`secret\`):
+
+| User  | Role                  | company_id  |
+|-------|-----------------------|-------------|
+| budi  | ACCOUNTANT            | AUTOCHEM-01 |
+| rina  | APPROVER              | AUTOCHEM-01 |
+| sari  | AUDITOR               | AUTOCHEM-01 |
+| admin | ADMIN                 | AUTOCHEM-01 |
+| dedi  | ACCOUNTANT + APPROVER | AUTOCHEM-01 |
+| andi  | ACCOUNTANT            | AUTOCHEM-02 |
 
 EOF
 
-# ---------------------------------------------------------------- 1. Correlation ID
-echo "==> 1. Correlation ID"
-md "## 1. Correlation ID dari gateway sampai service terakhir"
+# ---------------------------------------------------------------- 1. Token
+echo "==> 1. Mendapatkan & membaca token"
+md "## 1. Mendapatkan & membaca token (Step 6)"
 md ""
-H="$(curl -s -D - -o $TMP/tb.json -H "X-Correlation-Id: $CID" "$GW/api/v1/reports/trial-balance?asOf=2026-11-30")"
-code "\$ curl -i -H 'X-Correlation-Id: $CID' '$GW/api/v1/reports/trial-balance?asOf=2026-11-30'
-$(echo "$H" | grep -iE '^HTTP|^x-correlation-id|^x-frame-options|^x-content-type-options|^strict-transport' | tr -d '\r')
-$(jq -c '{source, asOf, totalDebit, totalCredit, balanced}' $TMP/tb.json)" "http"
-check "Header respons \`X-Correlation-Id: $CID\`" "$(echo "$H" | grep -qi "x-correlation-id: $CID" && echo 0 || echo 1)"
-check "Security headers dari gateway (X-Frame-Options, nosniff, HSTS)" "$(echo "$H" | grep -qi 'x-frame-options: DENY' && echo "$H" | grep -qi 'nosniff' && echo 0 || echo 1)"
-sleep 1
+RESP="$(curl -s -u budi:secret -X POST "$API/auth/token")"
+code "\$ curl -s -u budi:secret -X POST $API/auth/token | jq
+$(echo "$RESP" | jq '.accessToken |= (.[0:60] + "...")')" "json"
+TOKEN_BUDI="$(echo "$RESP" | jq -r .accessToken)"
+TOKEN_RINA="$(token rina)"; TOKEN_SARI="$(token sari)"; TOKEN_ADMIN="$(token admin)"
+TOKEN_DEDI="$(token dedi)"; TOKEN_ANDI="$(token andi)"
+PAYLOAD="$(payload "$TOKEN_BUDI")"
 md ""
-md "Log ketiga service dengan correlation ID yang sama:"
-LOGS="$(grep -h "$CID" "$LOG_DIR/gateway.log" "$LOG_DIR/report-service.log" "$LOG_DIR/journal-service.log" | sed -E 's/^([0-9T:.-]+)[^ ]* +/\1 /' | cut -c1-230)"
-code "$LOGS"
-for n in gateway report-service journal-service; do
-  check "ID muncul di log $n" "$(grep -q "$CID" "$LOG_DIR/$n.log" && echo 0 || echo 1)"
+md "Payload (bagian ke-2) hanya di-encode Base64URL, BUKAN dienkripsi — siapa pun bisa membacanya:"
+code "\$ echo \"\$TOKEN\" | cut -d. -f2 | base64 -d | jq
+$(echo "$PAYLOAD" | jq .)" "json"
+HEADER="$(echo "$TOKEN_BUDI" | cut -d. -f1 | tr '_-' '/+' | awk '{l=length($0)%4; if(l==2)$0=$0"=="; else if(l==3)$0=$0"="; print}' | openssl base64 -d -A 2>/dev/null)"
+check "Token RS256 dengan kid: \`$HEADER\`" "$(echo "$HEADER" | jq -e '.alg=="RS256" and .kid=="autochem-key-1"' >/dev/null && echo 0 || echo 1)"
+check "\`expiresIn\` 900 detik (15 menit), \`tokenType\` Bearer" "$(echo "$RESP" | jq -e '.expiresIn==900 and .tokenType=="Bearer"' >/dev/null && echo 0 || echo 1)"
+check "Claim iss, sub, aud, exp, iat, jti, roles, company_id lengkap" "$(echo "$PAYLOAD" | jq -e '.iss=="https://auth.autochem.id" and .sub=="budi" and .aud=="accounting-api" and .exp and .iat and .jti and .roles==["ACCOUNTANT"] and .company_id=="AUTOCHEM-01"' >/dev/null && echo 0 || echo 1)"
+check "exp - iat = 900 detik" "$(is "$(echo "$PAYLOAD" | jq '.exp - .iat')" 900)"
+S="$(curl -s -o /dev/null -w '%{http_code}' -u budi:salah -X POST "$API/auth/token")"
+check "Password salah -> 401 (dapat: $S)" "$(is "$S" 401)"
+S="$(http POST "$API/auth/token" "$TOKEN_BUDI")"
+check "Bearer token tidak bisa dipakai menerbitkan token baru di /auth/token -> 401 (dapat: $S)" "$(is "$S" 401)"
+S="$(http GET "$API/auth/me" "$TOKEN_RINA")"
+check "GET /auth/me dengan Bearer -> $S $(jq -c . "$TMP/body")" "$(is "$S" 200)"
+
+# ---------------------------------------------------------------- 2. Alur slide Step 10
+echo "==> 2. Uji end-to-end (slide Step 10)"
+md ""
+md "## 2. Uji end-to-end lewat gateway (Step 10)"
+md ""
+S1="$(http GET "$API/journals/1")"; H401="$(grep -i '^www-authenticate' "$TMP/headers" | tr -d '\r')"; B401="$(jq -c . "$TMP/body")"
+S2="$(http GET "$API/journals/1" "$TOKEN_SARI")"
+S3="$(http POST "$API/journals" "$TOKEN_SARI" "$(journal_json "Uji auditor $RUN_ID" 100000)")"; B403="$(jq -c . "$TMP/body")"
+S4="$(http POST "$API/journals" "$TOKEN_BUDI" "$(journal_json "Sewa genset $RUN_ID" 1500000)")"; JID="$(jq -r .id "$TMP/body")"
+S5="$(http POST "$API/journals/$JID/approve" "$TOKEN_BUDI")"
+S6="$(http POST "$API/journals/$JID/approve" "$TOKEN_RINA")"
+S7="$(http POST "$API/journals/$JID/post" "$TOKEN_BUDI")"; POSTED="$(jq -c '{entryNo, status, createdBy, approvedBy}' "$TMP/body")"
+code "GW=$API
+curl -i \$GW/journals/1                                              # $S1
+  $H401
+  $B401
+curl -i -H \"Authorization: Bearer \$TOKEN_SARI\" \$GW/journals/1      # $S2 auditor boleh baca
+curl -i -X POST -H \"Authorization: Bearer \$TOKEN_SARI\" ... \$GW/journals   # $S3
+  $B403
+curl -s -X POST -H \"Authorization: Bearer \$TOKEN_BUDI\" ... \$GW/journals   # $S4 (id $JID)
+curl -i -X POST -H \"Authorization: Bearer \$TOKEN_BUDI\" \$GW/journals/$JID/approve   # $S5
+curl -i -X POST -H \"Authorization: Bearer \$TOKEN_RINA\" \$GW/journals/$JID/approve   # $S6
+curl -s -X POST -H \"Authorization: Bearer \$TOKEN_BUDI\" \$GW/journals/$JID/post      # $S7
+  $POSTED" "bash"
+check "Tanpa token -> 401 + \`WWW-Authenticate: Bearer\` + ProblemDetail" "$(is "$S1" 401)"
+check "WWW-Authenticate tidak membocorkan host/port internal service (OWASP A05)" \
+  "$(echo "$H401" | grep -qE ':808[1-3]/' && echo 1 || echo 0)"
+check "AUDITOR (sari) baca jurnal -> 200" "$(is "$S2" 200)"
+check "AUDITOR (sari) buat jurnal -> 403" "$(is "$S3" 403)"
+check "ACCOUNTANT (budi) buat jurnal -> 201" "$(is "$S4" 201)"
+check "ACCOUNTANT (budi) approve -> 403 (role salah)" "$(is "$S5" 403)"
+check "APPROVER lain (rina) approve -> 204" "$(is "$S6" 204)"
+check "Jurnal APPROVED diposting -> 200, createdBy budi & approvedBy rina" "$(is "$S7" 200)"
+
+# ---------------------------------------------------------------- 3. Matriks akses
+echo "==> 3. Matriks akses"
+md ""
+md "## 3. Matriks akses role (bukti 401/403)"
+md ""
+md "Nilai = status HTTP yang **didapat**; ✅ = sesuai yang diharapkan (dalam kurung bila berbeda)."
+md ""
+# Data uji: jurnal DRAFT untuk approve, jurnal APPROVED untuk post
+J_APPROVE="$(create_journal "$TOKEN_BUDI" "Matriks approve $RUN_ID" 110000)"
+J_POST_ACC="$(create_journal "$TOKEN_BUDI" "Matriks post accountant $RUN_ID" 120000)"
+J_POST_APP="$(create_journal "$TOKEN_BUDI" "Matriks post approver $RUN_ID" 130000)"
+http POST "$API/journals/$J_POST_ACC/approve" "$TOKEN_RINA" >/dev/null
+http POST "$API/journals/$J_POST_APP/approve" "$TOKEN_RINA" >/dev/null
+ROLES="ACCOUNTANT:$TOKEN_BUDI APPROVER:$TOKEN_RINA AUDITOR:$TOKEN_SARI ADMIN:$TOKEN_ADMIN NONE:"
+md "| Endpoint | ACCOUNTANT | APPROVER | AUDITOR | ADMIN | Tanpa token |"
+md "|---|---|---|---|---|---|"
+matrix_row() { # matrix_row "LABEL" METHOD PATH "exp_acc exp_app exp_aud exp_adm exp_none" [body-template]
+  local label="$1" method="$2" path="$3" body_tpl="${5:-}" i=0 r role tok st body p row
+  local expected=($4)
+  row="| \`$label\` |"
+  for r in $ROLES; do
+    role="${r%%:*}"; tok="${r#*:}"; p="$path"; body=""
+    [ -n "$body_tpl" ] && { body="${body_tpl//@ROLE@/$role}"; body="${body//@RD@/$((i + 1))}"; }
+    case "$p" in *@POST@*) [ "$role" = APPROVER ] && p="${p//@POST@/$J_POST_APP}" || p="${p//@POST@/$J_POST_ACC}";; esac
+    st="$(http "$method" "$API$p" "$tok" "$body")"
+    if [ "$st" = "${expected[$i]}" ]; then row="$row $st ✅ |"; PASS=$((PASS + 1))
+    else row="$row $st ❌ (${expected[$i]}) |"; FAIL=$((FAIL + 1)); printf ' \033[1;31m✘\033[0m %s %s sebagai %s: %s (harap %s)\n' "$method" "$p" "$role" "$st" "${expected[$i]}"; fi
+    i=$((i + 1))
+  done
+  md "$row"
+}
+ACC_CODE="$(printf '8%05d' "$((10#$RUN_ID % 100000))")"
+matrix_row "GET /api/v1/accounts" GET "/accounts" "200 200 200 200 401"
+matrix_row "POST /api/v1/accounts" POST "/accounts" "201 403 403 201 401" \
+  "{\"code\":\"${ACC_CODE}@RD@\",\"name\":\"Akun uji @ROLE@\",\"type\":\"ASSET\"}"
+matrix_row "POST /api/v1/journals" POST "/journals" "201 403 403 403 401" "$(journal_json "Matriks create $RUN_ID" 90000)"
+matrix_row "POST /api/v1/journals/{id}/approve" POST "/journals/$J_APPROVE/approve" "403 204 403 403 401"
+matrix_row "POST /api/v1/journals/{id}/post" POST "/journals/@POST@/post" "200 200 403 403 401"
+matrix_row "GET /api/v1/reports/trial-balance" GET "/reports/trial-balance?asOf=2026-11-30" "200 200 200 200 401"
+matrix_row "POST /api/v1/periods/{p}/lock" POST "/periods/2026-01/lock" "403 403 403 200 401"
+matrix_row "GET /api/v1/audit-logs" GET "/audit-logs" "403 403 200 200 401"
+md ""
+md "Data uji dibuat per run: jurnal DRAFT (approve), jurnal APPROVED (post), kode akun \`${ACC_CODE}x\` (x = kolom)."
+md "Lock periode memakai \`2026-01\` (idempoten). Sel 403/401 ditolak SEBELUM data disentuh."
+printf ' \033[1;32m✔\033[0m matriks akses selesai\n'
+
+# ---------------------------------------------------------------- 4. Validasi token
+echo "==> 4. Validasi token"
+md ""
+md "## 4. Validasi token di resource server: signature, alg, iss, aud, exp"
+md ""
+NOW="$(date +%s)"
+claims() { # claims ISS AUD IAT EXP
+  printf '{"iss":"%s","sub":"budi","aud":"%s","iat":%s,"nbf":%s,"exp":%s,"jti":"uji-%s","roles":["ACCOUNTANT"],"company_id":"AUTOCHEM-01"}' \
+    "$1" "$2" "$3" "$3" "$4" "$RUN_ID"
+}
+VALID="$(forge "$(claims https://auth.autochem.id accounting-api "$NOW" "$((NOW + 900))")")"
+LAST="${TOKEN_BUDI: -1}"; [ "$LAST" = A ] && NEWC=B || NEWC=A
+TAMPERED="${TOKEN_BUDI%?}$NEWC"
+ALG_NONE="$(printf '{"alg":"none"}' | b64url).$(echo "$TOKEN_BUDI" | cut -d. -f2)."
+WRONG_ISS="$(forge "$(claims https://evil.example.com accounting-api "$NOW" "$((NOW + 900))")")"
+WRONG_AUD="$(forge "$(claims https://auth.autochem.id payroll-api "$NOW" "$((NOW + 900))")")"
+EXPIRED="$(forge "$(claims https://auth.autochem.id accounting-api "$((NOW - 1800))" "$((NOW - 900))")")"
+ROWS=""
+for t in "Kontrol: token sah (dibuat dengan kunci lab)|VALID|200" "Signature diubah satu karakter|TAMPERED|401" \
+         "alg none (tanpa signature)|ALG_NONE|401" "iss = https://evil.example.com|WRONG_ISS|401" \
+         "aud = payroll-api|WRONG_AUD|401" "Kedaluwarsa 15 menit lalu|EXPIRED|401"; do
+  IFS='|' read -r label var exp <<<"$t"
+  st="$(http GET "$API/journals?size=1" "${!var}")"
+  wa="$(grep -i '^www-authenticate' "$TMP/headers" | tr -d '\r' | cut -c1-110)"
+  ROWS="$ROWS
+$(printf '%-38s -> %s %s' "$label" "$st" "$wa")"
+  check "$label -> $exp (dapat: $st)" "$(is "$st" "$exp")"
 done
+code "${ROWS#?}"
 
-# ---------------------------------------------------------------- 2. Idempotency
-echo "==> 2. Idempotency posting"
+# ---------------------------------------------------------------- 5. BOLA
+echo "==> 5. Broken Object Level Authorization"
 md ""
-md "## 2. Posting ganda lewat gateway tetap satu mutasi"
+md "## 5. Broken Object Level Authorization (OWASP API1)"
 md ""
-TB_BEFORE="$(curl -s "$GW/api/v1/ledger/trial-balance?asOf=$TODAY" | jq -r '[.lines[] | select(.accountCode=="6201") | .debit][0] // 0')"
-DRAFT="$(curl -s -X POST "$GW/api/v1/journals" -H 'Content-Type: application/json' -H "Idempotency-Key: create-$RUN_ID" -d "{
-  \"entryDate\":\"$TODAY\",\"description\":\"Sewa gudang (uji idempotency $RUN_ID)\",
-  \"lines\":[{\"accountCode\":\"6201\",\"debit\":1500000},{\"accountCode\":\"1102\",\"credit\":1500000}]}")"
-ID="$(echo "$DRAFT" | jq -r .id)"; NO="$(echo "$DRAFT" | jq -r .entryNo)"
-md "Jurnal DRAFT dibuat: id=$ID, entryNo=$NO (Beban Sewa 6201 debit 1.500.000)."
-md ""
-R1="$(curl -s -D $TMP/h1 -X POST -H "Idempotency-Key: post-$NO" "$GW/api/v1/journals/$ID/post")"
-R2="$(curl -s -D $TMP/h2 -X POST -H "Idempotency-Key: post-$NO" "$GW/api/v1/journals/$ID/post")"
-S1="$(head -1 $TMP/h1 | awk '{print $2}')"; S2="$(head -1 $TMP/h2 | awk '{print $2}')"
-P1="$(grep -i idempotent-replayed $TMP/h1 | awk '{print $2}' | tr -d '\r')"
-P2="$(grep -i idempotent-replayed $TMP/h2 | awk '{print $2}' | tr -d '\r')"
-code "\$ for i in 1 2; do curl -s -X POST -H 'Idempotency-Key: post-$NO' $GW/api/v1/journals/$ID/post; done
-#1 HTTP $S1  Idempotent-Replayed: $P1  $(echo "$R1" | jq -c '{id, entryNo, status, postedAt}')
-#2 HTTP $S2  Idempotent-Replayed: $P2  $(echo "$R2" | jq -c '{id, entryNo, status, postedAt}')" "bash"
-TB_AFTER="$(curl -s "$GW/api/v1/ledger/trial-balance?asOf=$TODAY" | jq -r '[.lines[] | select(.accountCode=="6201") | .debit][0] // 0')"
-DELTA="$(echo "$TB_AFTER - $TB_BEFORE" | bc)"
-md ""
-md "Saldo Beban Sewa (6201) di neraca saldo: sebelum $TB_BEFORE, sesudah $TB_AFTER, selisih **$DELTA**."
-md ""
-check "Kedua request posting HTTP 200" "$( [ "$S1" = 200 ] && [ "$S2" = 200 ] && echo 0 || echo 1)"
-check "Kedua respons identik (\`postedAt\` sama)" "$(is "$(echo "$R1" | jq -cS .)" "$(echo "$R2" | jq -cS .)")"
-check "Request kedua ditandai \`Idempotent-Replayed: true\`" "$(is "$P2" true)"
-check "GL tetap satu mutasi (selisih 6201 = 1500000)" "$(is "$(printf '%.0f' "$DELTA")" 1500000)"
-RE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Idempotency-Key: post-$NO" "$GW/api/v1/journals/1/post")"
-check "Key yang sama untuk jurnal lain ditolak 409 (HTTP $RE)" "$(is "$RE" 409)"
-NOKEY="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$GW/api/v1/journals/$ID/post")"
-check "Posting ulang tanpa key ditolak 422 (HTTP $NOKEY)" "$(is "$NOKEY" 422)"
+http GET "$API/journals?size=1" "$TOKEN_ANDI" >/dev/null
+FOREIGN="$(jq -r '.content[0].id' "$TMP/body")"
+SA="$(http GET "$API/journals/$FOREIGN" "$TOKEN_ANDI")"; OWN="$(jq -c '{id, entryNo, description, createdBy}' "$TMP/body")"
+SB="$(http GET "$API/journals/$FOREIGN" "$TOKEN_BUDI")"; BOLA_BODY="$(jq -c '{status, title, detail}' "$TMP/body")"
+SC="$(http POST "$API/journals/$FOREIGN/approve" "$TOKEN_RINA")"
+http GET "$API/journals?size=100" "$TOKEN_BUDI" >/dev/null
+IN_LIST="$(jq --argjson id "$FOREIGN" '[.content[].id] | index($id) != null' "$TMP/body")"
+code "# andi (AUTOCHEM-02) melihat jurnalnya sendiri
+GET /journals/$FOREIGN  (andi)  -> $SA $OWN
+# budi (AUTOCHEM-01) menebak id yang sama
+GET /journals/$FOREIGN  (budi)  -> $SB $BOLA_BODY
+POST /journals/$FOREIGN/approve (rina) -> $SC
+jurnal $FOREIGN ada di daftar jurnal budi? $IN_LIST" "bash"
+check "Pemilik (andi, AUTOCHEM-02) -> 200" "$(is "$SA" 200)"
+check "User perusahaan lain menebak id -> 404 (bukan 403, id tidak terkonfirmasi)" "$(is "$SB" 404)"
+check "Approver perusahaan lain -> 404" "$(is "$SC" 404)"
+check "Jurnal perusahaan lain tidak muncul di daftar" "$(is "$IN_LIST" false)"
+http GET "$API/ledger/trial-balance?asOf=2026-11-30" "$TOKEN_ANDI" >/dev/null
+check "Neraca saldo AUTOCHEM-02 tidak berisi saldo AUTOCHEM-01 (baris: $(jq '.lines | length' "$TMP/body"))" "$(is "$(jq '.lines | length' "$TMP/body")" 0)"
 
-# ---------------------------------------------------------------- 3. Service-to-service
-echo "==> 3. Service-to-service"
+# ---------------------------------------------------------------- 6. Segregation of duties
+echo "==> 6. Segregation of duties"
 md ""
-md "## 3. Service-to-service: report-service -> journal-service"
+md "## 6. Segregation of duties: pembuat ≠ penyetuju"
 md ""
-LIVE="$(curl -s "$GW/api/v1/reports/trial-balance?asOf=2026-11-30" | jq -r .source)"
-LEDGER="$(curl -s "$GW/api/v1/reports/ledger/1102?asOf=2026-11-30")"
-code "OpenFeign (JournalClient)       GET /api/v1/reports/trial-balance -> source=$LIVE
-HTTP Service Client (LedgerClient) GET /api/v1/reports/ledger/1102 -> $(echo "$LEDGER" | jq -c '{accountCode, entries: (.entries|length), endingBalance}')"
-check "Trial balance LIVE via OpenFeign" "$(is "$LIVE" LIVE)"
-check "Buku besar 1102 via HTTP Service Client (2 entri)" "$(is "$(echo "$LEDGER" | jq '.entries|length')" 2)"
-NF="$(curl -s "$GW/api/v1/reports/ledger/9999?asOf=2026-11-30")"
-code "GET /api/v1/reports/ledger/9999 -> $(echo "$NF" | jq -c '{status, title, detail}')"
-check "404 dari journal-service diterjemahkan error decoder -> 404 (bukan 503)" "$(is "$(echo "$NF" | jq .status)" 404)"
+JD="$(create_journal "$TOKEN_DEDI" "Jurnal dedi $RUN_ID" 175000)"
+S1="$(http POST "$API/journals/$JD/approve" "$TOKEN_DEDI")"; SOD="$(jq -c '{status, title, detail}' "$TMP/body")"
+S2="$(http POST "$API/journals/$JD/approve" "$TOKEN_RINA")"
+code "# dedi memegang ACCOUNTANT + APPROVER, membuat jurnal $JD
+POST /journals/$JD/approve (dedi) -> $S1 $SOD
+POST /journals/$JD/approve (rina) -> $S2" "bash"
+check "Pembuat menyetujui jurnalnya sendiri -> 403 walau punya role APPROVER" "$(is "$S1" 403)"
+check "Approver lain -> 204" "$(is "$S2" 204)"
 
-# ---------------------------------------------------------------- 4. Kegagalan terarah
-echo "==> 4. Kegagalan terarah (journal-service dimatikan)"
+# ---------------------------------------------------------------- 7. Audit trail & token relay
+echo "==> 7. Audit trail & token relay"
 md ""
-md "## 4. Kegagalan terarah"
+md "## 7. Audit trail & token relay report-service"
 md ""
-md "### 4a. journal-service dimatikan"
-md ""
-stop_service journal-service
-SNAP="$(curl -s -H "X-Correlation-Id: $CID-journal-down" "$GW/api/v1/reports/trial-balance?asOf=2026-11-30")"
-LDOWN="$(curl -s -w '\nHTTP %{http_code}' -H "X-Correlation-Id: $CID-ledger-down" "$GW/api/v1/reports/ledger/1102?asOf=2026-11-30")"
-code "GET /api/v1/reports/trial-balance?asOf=2026-11-30 -> $(echo "$SNAP" | jq -c '{source, lastUpdatedAt, balanced}')
-GET /api/v1/reports/ledger/1102?asOf=2026-11-30   -> $(echo "$LDOWN" | tail -1) $(echo "$LDOWN" | head -1 | jq -c '{title, detail, correlationId}')"
-check "Trial balance tetap tersaji dari SNAPSHOT (Feign fallback)" "$(is "$(echo "$SNAP" | jq -r .source)" SNAPSHOT)"
-check "Buku besar -> 503 jelas setelah retry (bukan timeout panjang/data palsu)" "$(echo "$LDOWN" | tail -1 | grep -q 503 && echo 0 || echo 1)"
-NEW="$(curl -s -w '\nHTTP %{http_code}' "$GW/api/v1/reports/trial-balance?asOf=2020-01-31")"
-check "Tanggal tanpa snapshot -> 503 ProblemDetail" "$(echo "$NEW" | tail -1 | grep -q 503 && echo 0 || echo 1)"
-md ""
-md "Log report-service (retry @Retry max-attempts=3 lalu fallback):"
-code "$(grep -h "$CID-ledger-down" "$LOG_DIR/report-service.log" | sed -E 's/^([0-9T:.-]+)[^ ]* +/\1 /' | cut -c1-230)"
+S1="$(http GET "$API/audit-logs?limit=5" "$TOKEN_SARI")"; AUDIT="$(jq -c '.[]' "$TMP/body")"
+S2="$(http GET "$API/audit-logs" "$TOKEN_BUDI")"
+code "GET /audit-logs?limit=5 (sari, AUDITOR) -> $S1
+$AUDIT
+GET /audit-logs (budi, ACCOUNTANT) -> $S2" "json"
+check "AUDITOR membaca audit trail -> 200" "$(is "$S1" 200)"
+check "Persetujuan rina atas jurnal dedi tercatat (JOURNAL_APPROVED)" "$(echo "$AUDIT" | jq -s -e 'any(.action=="JOURNAL_APPROVED" and .actor=="rina")' >/dev/null && echo 0 || echo 1)"
+check "ACCOUNTANT membaca audit trail -> 403" "$(is "$S2" 403)"
+S3="$(http GET "$API/reports/trial-balance?asOf=2026-11-30" "$TOKEN_SARI")"; TB="$(jq -c '{source, asOf, totalDebit, totalCredit, balanced}' "$TMP/body")"
+S4="$(http GET "$API/reports/trial-balance?asOf=2026-11-30" "$TOKEN_ANDI")"; TB2="$(jq -c '{source, lines: (.lines | length), totalDebit}' "$TMP/body")"
+code "GET /reports/trial-balance?asOf=2026-11-30 (sari, AUTOCHEM-01) -> $S3 $TB
+GET /reports/trial-balance?asOf=2026-11-30 (andi, AUTOCHEM-02) -> $S4 $TB2" "json"
+check "report-service meneruskan token sari ke journal-service (LIVE, balanced)" "$(echo "$TB" | jq -e '.source=="LIVE" and .balanced' >/dev/null && echo 0 || echo 1)"
+check "Laporan AUTOCHEM-02 terpisah dari AUTOCHEM-01" "$(echo "$TB2" | jq -e '.lines==0' >/dev/null && echo 0 || echo 1)"
 
-echo "==> 4b. report-service dimatikan"
-md ""
-md "### 4b. report-service dimatikan (gateway fallback)"
-md ""
-stop_service report-service
-FB="$(curl -s -w '\nHTTP %{http_code}' -H "X-Correlation-Id: $CID-report-down" "$GW/api/v1/reports/trial-balance?asOf=2026-11-30")"
-code "\$ curl -i '$GW/api/v1/reports/trial-balance?asOf=2026-11-30'
-$(echo "$FB" | tail -1)
-$(echo "$FB" | head -1 | jq .)" "http"
-check "Gateway mengembalikan 503 ProblemDetail dengan correlationId" "$( [ "$(echo "$FB" | head -1 | jq -r .correlationId)" = "$CID-report-down" ] && echo "$FB" | tail -1 | grep -q 503 && echo 0 || echo 1)"
-for i in 1 2 3 4 5; do curl -s -o /dev/null "$GW/api/v1/reports/trial-balance?asOf=2026-11-30"; done
-
-# ---------------------------------------------------------------- 5. Circuit breaker
-echo "==> 5. Status circuit breaker"
-md ""
-md "## 5. Status circuit breaker"
-md ""
-GCB="$(curl -s "$GW/actuator/circuitbreakers" | jq -c '.circuitBreakers | to_entries | map({(.key): .value.state}) | add')"
-code "GET $GW/actuator/circuitbreakers -> $GCB"
-check "reportCB di gateway OPEN setelah kegagalan beruntun" "$(is "$(echo "$GCB" | jq -r .reportCB)" OPEN)"
-
-echo "==> Menyalakan kembali journal-service & report-service..."
-start_service journal-service 8082
-start_service report-service 8083
-RCB="$(curl -s http://localhost:8083/actuator/circuitbreakers | jq -c '.circuitBreakers | to_entries | map({(.key): .value.state}) | add')"
-code "GET http://localhost:8083/actuator/circuitbreakers (setelah restart) -> $RCB"
-
+# ---------------------------------------------------------------- Ringkasan
 md ""
 md "## Ringkasan"
 md ""
-md "**$PASS lulus, $FAIL gagal.** Kriteria: request end-to-end berhasil, kegagalan terkontrol dengan respons jelas,"
-md "dan posting ganda tetap satu kali."
-printf '\nSelesai: %s lulus, %s gagal. Hasil: %s\n' "$PASS" "$FAIL" "docs/sesi9-test-result.md"
+md "**$PASS lulus, $FAIL gagal.** Catatan:"
+md ""
+md "- 401 = autentikasi gagal (tanpa token, signature/alg/iss/aud salah, kedaluwarsa) dengan header \`WWW-Authenticate: Bearer ...\`."
+md "- 403 = token sah tetapi role tidak diizinkan, atau aturan berbasis data menolak (segregation of duties)."
+md "- 404 untuk data perusahaan lain: penyerang tidak bisa memastikan id mana yang ada (anti-BOLA)."
+md "- Semua error memakai error contract RFC 9457 + \`correlationId\`."
+
+printf '\nSelesai: %s lulus, %s gagal. Hasil: %s\n' "$PASS" "$FAIL" "docs/sesi10-test-result.md"
 [ "$FAIL" = 0 ]
