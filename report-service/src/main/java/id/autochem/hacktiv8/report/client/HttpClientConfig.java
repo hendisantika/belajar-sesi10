@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
@@ -38,6 +39,12 @@ class HttpClientConfig {
         RestClient rc = builder.clone()
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
+                .requestInterceptor((request, body, execution) -> {                  // Sesi 10: token relay
+                    if (!request.getHeaders().containsHeader(HttpHeaders.AUTHORIZATION)) {
+                        BearerTokenRelay.currentToken().ifPresent(request.getHeaders()::setBearerAuth);
+                    }
+                    return execution.execute(request, body);
+                })
                 .defaultStatusHandler(HttpStatusCode::is4xxClientError, (req, res) -> {   // 4xx -> exception domain
                     int status = res.getStatusCode().value();
                     throw JournalErrors.toDomainException(status)

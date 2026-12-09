@@ -4,6 +4,7 @@ import id.autochem.hacktiv8.report.client.LedgerClient;
 import id.autochem.hacktiv8.report.client.LedgerEntryDto;
 import id.autochem.hacktiv8.report.common.BadRequestException;
 import id.autochem.hacktiv8.report.common.BusinessConflictException;
+import id.autochem.hacktiv8.report.common.ForbiddenException;
 import id.autochem.hacktiv8.report.common.NotFoundException;
 import id.autochem.hacktiv8.report.common.ServiceUnavailableException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
@@ -49,7 +50,8 @@ public class LedgerFacade {
 
     /** Fallback: error yang jelas (503), bukan data palsu, karena ini data keuangan. */
     private List<LedgerEntryDto> fallback(String accountCode, LocalDate asOf, Throwable t) {
-        if (t instanceof BadRequestException || t instanceof NotFoundException || t instanceof BusinessConflictException) {
+        if (t instanceof BadRequestException || t instanceof NotFoundException || t instanceof BusinessConflictException
+                || t instanceof ForbiddenException) {
             throw (RuntimeException) t;                                  // 4xx diteruskan apa adanya
         }
         log.warn("Buku besar {} gagal diambil: {}", accountCode, t.toString());

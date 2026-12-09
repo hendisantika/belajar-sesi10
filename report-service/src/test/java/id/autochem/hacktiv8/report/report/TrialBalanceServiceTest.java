@@ -35,6 +35,7 @@ import static org.mockito.Mockito.when;
 class TrialBalanceServiceTest {
 
     static final LocalDate AS_OF = LocalDate.of(2026, 11, 30);
+    static final String COMPANY = "AUTOCHEM-01";
     static final Instant NOW = Instant.parse("2026-12-03T03:00:00Z");
 
     JournalClient journal = mock(JournalClient.class);
@@ -52,20 +53,20 @@ class TrialBalanceServiceTest {
         var live = sample(NOW);
         when(journal.trialBalance(AS_OF)).thenReturn(live);
 
-        var report = service.asOf(AS_OF);
+        var report = service.asOf(AS_OF, COMPANY);
 
         assertThat(report.source()).isEqualTo(ReportTrialBalance.Source.LIVE);
         assertThat(report.lastUpdatedAt()).isEqualTo(NOW);
-        verify(snapshots).save(live, NOW);
+        verify(snapshots).save(COMPANY, live, NOW);
     }
 
     @Test
     void fallsBackToSnapshotWhenJournalServiceIsDown() {
         Instant yesterday = NOW.minusSeconds(86_400);
         when(journal.trialBalance(AS_OF)).thenThrow(new ServiceUnavailableException("journal-service tidak tersedia: Connection refused"));
-        when(snapshots.find(AS_OF)).thenReturn(Optional.of(sample(yesterday)));
+        when(snapshots.find(COMPANY, AS_OF)).thenReturn(Optional.of(sample(yesterday)));
 
-        var report = service.asOf(AS_OF);
+        var report = service.asOf(AS_OF, COMPANY);
 
         assertThat(report.source()).isEqualTo(ReportTrialBalance.Source.SNAPSHOT);
         assertThat(report.lastUpdatedAt()).isEqualTo(yesterday);   // user melihat data ini sudah lama
@@ -74,16 +75,16 @@ class TrialBalanceServiceTest {
     @Test
     void failsWhenJournalServiceIsDownAndNoSnapshot() {
         when(journal.trialBalance(AS_OF)).thenThrow(new ServiceUnavailableException("journal-service tidak tersedia: no instances"));
-        when(snapshots.find(AS_OF)).thenReturn(Optional.empty());
+        when(snapshots.find(COMPANY, AS_OF)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> service.asOf(AS_OF)).isInstanceOf(ServiceUnavailableException.class);
+        assertThatThrownBy(() -> service.asOf(AS_OF, COMPANY)).isInstanceOf(ServiceUnavailableException.class);
     }
 
     @Test
     void clientErrorFromJournalServiceIsNotMaskedBySnapshot() {
         when(journal.trialBalance(AS_OF)).thenThrow(new NotFoundException("Data tidak ditemukan di journal-service"));
 
-        assertThatThrownBy(() -> service.asOf(AS_OF)).isInstanceOf(NotFoundException.class);
-        verify(snapshots, never()).find(AS_OF);
+        assertThatThrownBy(() -> service.asOf(AS_OF, COMPANY)).isInstanceOf(NotFoundException.class);
+        verify(snapshots, never()).find(COMPANY, AS_OF);
     }
 }

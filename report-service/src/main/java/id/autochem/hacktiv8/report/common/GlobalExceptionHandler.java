@@ -38,6 +38,11 @@ class GlobalExceptionHandler {
         return problem(HttpStatus.NOT_FOUND, "Not Found", e.getMessage());
     }
 
+    @ExceptionHandler(ForbiddenException.class)
+    ProblemDetail forbidden(ForbiddenException e) {
+        return problem(HttpStatus.FORBIDDEN, "Forbidden", e.getMessage());
+    }
+
     @ExceptionHandler(BusinessConflictException.class)
     ProblemDetail conflict(BusinessConflictException e) {
         return problem(HttpStatus.CONFLICT, "Conflict", e.getMessage());

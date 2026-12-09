@@ -4,8 +4,6 @@ import feign.RequestInterceptor;
 import feign.RequestTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Component;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 /**
  * Created by IntelliJ IDEA.
@@ -18,20 +16,18 @@ import org.springframework.web.context.request.ServletRequestAttributes;
  * Time: 04.10
  */
 /**
- * Lab: teruskan header Authorization (HTTP Basic) dari request masuk ke journal-service lewat OpenFeign.
- * Sesi 10: token relay JWT. Butuh panggilan di thread request yang sama
- * ({@code spring.cloud.circuitbreaker.resilience4j.disable-thread-pool=true}).
+ * Sesi 10 token relay (OpenFeign): kirim {@code Authorization: Bearer <JWT user>} ke journal-service.
+ * Token diambil dari SecurityContext lewat {@link BearerTokenRelay}, butuh panggilan di thread request yang
+ * sama ({@code spring.cloud.circuitbreaker.resilience4j.disable-thread-pool=true}).
  */
 @Component
 class AuthorizationFeignInterceptor implements RequestInterceptor {
 
     @Override
     public void apply(RequestTemplate template) {
-        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
-            String authorization = attrs.getRequest().getHeader(HttpHeaders.AUTHORIZATION);
-            if (authorization != null && !template.headers().containsKey(HttpHeaders.AUTHORIZATION)) {
-                template.header(HttpHeaders.AUTHORIZATION, authorization);
-            }
+        if (!template.headers().containsKey(HttpHeaders.AUTHORIZATION)) {
+            BearerTokenRelay.currentToken()
+                    .ifPresent(token -> template.header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
         }
     }
 }

@@ -2,7 +2,9 @@ package id.autochem.hacktiv8.report.report;
 
 import id.autochem.hacktiv8.report.ledger.GeneralLedgerReport;
 import id.autochem.hacktiv8.report.ledger.LedgerFacade;
+import id.autochem.hacktiv8.report.security.CurrentUser;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -27,16 +29,19 @@ class ReportController {
 
     private final TrialBalanceService service;
     private final LedgerFacade ledger;
+    private final CurrentUser currentUser;
 
-    ReportController(TrialBalanceService service, LedgerFacade ledger) {
+    ReportController(TrialBalanceService service, LedgerFacade ledger, CurrentUser currentUser) {
         this.service = service;
         this.ledger = ledger;
+        this.currentUser = currentUser;
     }
 
     /** Neraca saldo per tanggal. Via gateway: GET /api/v1/reports/trial-balance?asOf=2026-11-30 */
     @GetMapping("/trial-balance")
-    ReportTrialBalance trialBalance(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate asOf) {
-        return service.asOf(asOf);
+    ReportTrialBalance trialBalance(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate asOf,
+                                    Authentication auth) {
+        return service.asOf(asOf, currentUser.companyId(auth));
     }
 
     /** Buku besar per akun (via HTTP Service Client + @CircuitBreaker/@Retry). GET /api/v1/reports/ledger/1102?asOf=... */

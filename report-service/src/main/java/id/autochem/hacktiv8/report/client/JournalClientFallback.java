@@ -2,6 +2,7 @@ package id.autochem.hacktiv8.report.client;
 
 import id.autochem.hacktiv8.report.common.BadRequestException;
 import id.autochem.hacktiv8.report.common.BusinessConflictException;
+import id.autochem.hacktiv8.report.common.ForbiddenException;
 import id.autochem.hacktiv8.report.common.NotFoundException;
 import id.autochem.hacktiv8.report.common.ServiceUnavailableException;
 import org.springframework.cloud.openfeign.FallbackFactory;
@@ -29,7 +30,7 @@ class JournalClientFallback implements FallbackFactory<JournalClient> {
     public JournalClient create(Throwable cause) {                       // dipanggil saat gagal/circuit open
         return asOf -> {
             if (cause instanceof BadRequestException || cause instanceof NotFoundException
-                    || cause instanceof BusinessConflictException) {
+                    || cause instanceof BusinessConflictException || cause instanceof ForbiddenException) {
                 throw (RuntimeException) cause;
             }
             throw new ServiceUnavailableException("journal-service tidak tersedia: " + cause.getMessage());

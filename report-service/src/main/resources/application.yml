@@ -42,6 +42,7 @@ resilience4j:
           - id.autochem.hacktiv8.report.common.BadRequestException
           - id.autochem.hacktiv8.report.common.NotFoundException
           - id.autochem.hacktiv8.report.common.BusinessConflictException
+          - id.autochem.hacktiv8.report.common.ForbiddenException
     instances:
       journal:                                      # @CircuitBreaker(name = "journal") di LedgerFacade
         base-config: default
@@ -56,6 +57,7 @@ resilience4j:
           - id.autochem.hacktiv8.report.common.BadRequestException
           - id.autochem.hacktiv8.report.common.NotFoundException
           - id.autochem.hacktiv8.report.common.BusinessConflictException
+          - id.autochem.hacktiv8.report.common.ForbiddenException
           - io.github.resilience4j.circuitbreaker.CallNotPermittedException
 
 management:
@@ -66,6 +68,12 @@ management:
 logging:
   level:
     id.autochem.hacktiv8.report.client.JournalClient: DEBUG   # syarat logger-level Feign tampil
+
+# ---- Sesi 10: validasi JWT (JwtResourceServerConfig) ----
+jwt:
+  issuer: ${JWT_ISSUER:https://auth.autochem.id}
+  audience: ${JWT_AUDIENCE:accounting-api}
+  public-key: ${JWT_PUBLIC_KEY:classpath:keys/public.pem}   # hanya public key (./generate-keys.sh)
 
 springdoc:
   swagger-ui:

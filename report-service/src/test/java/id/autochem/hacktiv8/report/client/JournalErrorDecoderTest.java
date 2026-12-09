@@ -33,7 +33,7 @@ class JournalErrorDecoderTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"400, BadRequestException", "404, NotFoundException", "409, BusinessConflictException",
+    @CsvSource({"400, BadRequestException", "403, ForbiddenException", "404, NotFoundException", "409, BusinessConflictException",
             "422, BusinessConflictException"})
     void clientErrorsBecomeDomainExceptions(int status, String expected) {
         Exception e = decoder.decode("JournalClient#trialBalance(LocalDate)", response(status));

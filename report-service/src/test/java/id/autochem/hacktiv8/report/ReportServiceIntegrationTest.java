@@ -2,6 +2,7 @@ package id.autochem.hacktiv8.report;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import id.autochem.hacktiv8.report.security.TestTokens;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.AfterAll;
@@ -48,7 +49,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * report-service -> journal-service lewat OpenFeign (trial balance) dan HTTP Service Client (buku besar).
  * Eureka dimatikan; nama journal-service dipetakan ke stub HTTP lokal lewat SimpleDiscoveryClient.
  * Status respons stub bisa diatur per test untuk menguji fallback, error decoder, retry & circuit breaker.
- * Dilewati bila Docker tidak tersedia.
+ * Sesi 10: request membawa JWT RS256 (kunci test runtime) dan token yang SAMA diteruskan ke journal-service
+ * (token relay). Dilewati bila Docker tidak tersedia.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -123,8 +125,13 @@ class ReportServiceIntegrationTest {
         journalStub.stop(0);
     }
 
+    static final String BUDI = TestTokens.token("budi", "ACCOUNTANT");
+    static final String SARI = TestTokens.token("sari", "AUDITOR");
+    static final String ANDI = TestTokens.tokenFor("andi", TestTokens.OTHER_COMPANY, "ACCOUNTANT");
+
     @DynamicPropertySource
     static void journalServiceInstance(DynamicPropertyRegistry registry) {
+        TestTokens.register(registry);
         registry.add("spring.cloud.discovery.client.simple.instances.journal-service[0].uri",
                 () -> "http://localhost:" + journalStub.getAddress().getPort());
     }
@@ -146,11 +153,19 @@ class ReportServiceIntegrationTest {
         circuitBreakers.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
     }
 
-    @SuppressWarnings("unchecked")
     ResponseEntity<Map<String, Object>> get(String uri, String correlationId) {
+        return get(uri, correlationId, BUDI);
+    }
+
+    @SuppressWarnings("unchecked")
+    ResponseEntity<Map<String, Object>> get(String uri, String correlationId, String token) {
         return RestClient.builder().requestFactory(new JdkClientHttpRequestFactory()).build()
                 .get().uri("http://localhost:" + port + uri)
-                .header("Authorization", "Basic ZGVtbzpkZW1vMTIz")
+                .headers(h -> {
+                    if (token != null) {
+                        h.setBearerAuth(token);
+                    }
+                })
                 .header("X-Correlation-Id", correlationId)
                 .exchange((req, res) -> ResponseEntity.status(res.getStatusCode()).headers(res.getHeaders())
                         .body((Map<String, Object>) res.bodyTo(Map.class)));
@@ -161,7 +176,7 @@ class ReportServiceIntegrationTest {
         var live = get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-live");
         assertThat(live.getStatusCode().value()).isEqualTo(200);
         assertThat(live.getBody()).containsEntry("source", "LIVE").containsEntry("balanced", true);
-        assertThat(lastAuthorization.get()).isEqualTo("Basic ZGVtbzpkZW1vMTIz");   // header diteruskan Feign
+        assertThat(lastAuthorization.get()).isEqualTo("Bearer " + BUDI);            // token relay (Feign)
         assertThat(lastCorrelationId.get()).isEqualTo("trace-live");                // correlation ID diteruskan Feign
         assertThat(lastQuery.get()).isEqualTo("asOf=2026-11-30");                   // format ISO
         assertThat(live.getHeaders().getFirst("X-Correlation-Id")).isEqualTo("trace-live");
@@ -221,6 +236,7 @@ class ReportServiceIntegrationTest {
         assertThat(res.getStatusCode().value()).isEqualTo(200);
         assertThat(ledgerHits.get()).isEqualTo(2);
         assertThat(lastCorrelationId.get()).isEqualTo("trace-ledger");              // correlation ID via RestClient
+        assertThat(lastAuthorization.get()).isEqualTo("Bearer " + BUDI);            // token relay (RestClient)
         assertThat((List<Map<String, Object>>) res.getBody().get("entries")).hasSize(2);
         assertThat(new BigDecimal(res.getBody().get("endingBalance").toString())).isEqualByComparingTo("475000000");
     }
@@ -246,5 +262,66 @@ class ReportServiceIntegrationTest {
         assertThat(ledgerHits.get()).isEqualTo(3);                                  // max-attempts: 3
         assertThat(res.getBody()).containsEntry("detail", "Data buku besar sementara tidak tersedia")
                 .containsEntry("correlationId", "trace-ledger-down");
+    }
+
+    // ---- Sesi 10: autentikasi, otorisasi & isolasi data per perusahaan ----
+
+    @Test
+    void tanpaToken401DanJournalServiceTidakDipanggil() {
+        var res = get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-401", null);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(401);
+        assertThat(res.getHeaders().getFirst("WWW-Authenticate")).startsWith("Bearer");
+        assertThat(res.getBody()).containsEntry("title", "Unauthorized").containsEntry("correlationId", "trace-401");
+        assertThat(trialBalanceHits.get()).isZero();
+    }
+
+    @Test
+    void tokenDitandatanganiKunciLain401() {
+        var res = get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-forged",
+                TestTokens.signedByAttacker("budi", "ACCOUNTANT"));
+
+        assertThat(res.getStatusCode().value()).isEqualTo(401);
+        assertThat(trialBalanceHits.get()).isZero();
+    }
+
+    @Test
+    void tokenTanpaRoleAkuntansi403() {
+        var res = get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-403",
+                TestTokens.token("tamu", "GUEST"));
+
+        assertThat(res.getStatusCode().value()).isEqualTo(403);
+        assertThat(res.getBody()).containsEntry("title", "Forbidden");
+    }
+
+    @Test
+    void auditorBolehMembacaLaporan() {
+        var res = get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-auditor", SARI);
+
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(lastAuthorization.get()).isEqualTo("Bearer " + SARI);
+    }
+
+    @Test
+    void snapshotPerusahaanLainTidakPernahDikembalikan() {
+        assertThat(get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-a01").getBody())
+                .containsEntry("source", "LIVE");                                    // snapshot AUTOCHEM-01 tersimpan
+
+        trialBalanceDefault.set(503);
+        var other = get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-a02", ANDI);
+        var own = get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-a01-snap");
+
+        assertThat(other.getStatusCode().value()).isEqualTo(503);                   // AUTOCHEM-02: tidak ada snapshot
+        assertThat(own.getBody()).containsEntry("source", "SNAPSHOT");              // AUTOCHEM-01: snapshot sendiri
+    }
+
+    @Test
+    void forbiddenDariJournalServiceDiteruskan403TanpaMembukaCircuit() {
+        trialBalanceDefault.set(403);
+        for (int i = 0; i < 6; i++) {
+            assertThat(get("/api/v1/reports/trial-balance?asOf=2026-11-30", "trace-fwd-403-" + i)
+                    .getStatusCode().value()).isEqualTo(403);
+        }
+        assertThat(trialBalanceHits.get()).isEqualTo(6);                            // circuit tetap CLOSED
     }
 }

@@ -41,17 +41,21 @@ public class TrialBalanceService {
         this.clock = clock;
     }
 
-    public ReportTrialBalance asOf(LocalDate date) {
+    /**
+     * @param companyId perusahaan user (claim JWT company_id). journal-service memfilter dengan token yang sama
+     *                  (token relay); di sini dipakai agar snapshot tidak tercampur antar perusahaan.
+     */
+    public ReportTrialBalance asOf(LocalDate date, String companyId) {
         try {
-            log.info("Ambil neraca saldo {} dari journal-service (OpenFeign)", date);
+            log.info("Ambil neraca saldo {} per {} dari journal-service (OpenFeign)", companyId, date);
             var live = journal.trialBalance(date);
-            snapshots.save(live, clock.instant());
+            snapshots.save(companyId, live, clock.instant());
             return ReportTrialBalance.of(live, Source.LIVE);
         } catch (ServiceUnavailableException e) {
             // dari JournalClientFallback: koneksi gagal, timeout, 5xx, tidak ada instance di Eureka, atau circuit OPEN.
             // Error 4xx (mis. 400 tanggal tidak valid) tidak ditangkap: diteruskan ke client apa adanya.
-            log.warn("{}; memakai snapshot report_db untuk {}", e.getMessage(), date);
-            return snapshots.find(date)
+            log.warn("{}; memakai snapshot report_db untuk {} per {}", e.getMessage(), companyId, date);
+            return snapshots.find(companyId, date)
                     .map(s -> ReportTrialBalance.of(s, Source.SNAPSHOT))
                     .orElseThrow(() -> new ServiceUnavailableException(
                             "Neraca saldo " + date + " sementara tidak tersedia: journal-service tidak dapat dihubungi"
