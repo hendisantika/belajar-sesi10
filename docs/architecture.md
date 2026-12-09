@@ -1,4 +1,4 @@
-# Arsitektur Sesi 8–9 — Microservice Boundaries, Gateway & Resilience
+# Arsitektur Sesi 8–10 — Microservice Boundaries, Gateway, Resilience & Security
 
 ## 1. Kenapa dipisah? (Modular Monolith vs Microservices)
 
@@ -98,18 +98,11 @@ Prinsip kontrak:
 - **Error standar** — `application/problem+json` (RFC 9457): 400 validasi, 404 tidak ditemukan, 422 aturan bisnis,
   503 dependency tidak tersedia.
 
-## 5. Keamanan Lab: HTTP Basic (bukan untuk produksi)
+## 5. Keamanan: dari HTTP Basic (Sesi 8–9) ke JWT RS256 (Sesi 10)
 
-| Service                          | Mode default                         | Profile `lab`                                 |
-|----------------------------------|--------------------------------------|-----------------------------------------------|
-| auth-service                     | HTTP Basic, user dari `auth_db`      | (sama)                                        |
-| journal-service, report-service  | terbuka (`OpenSecurityConfig`)       | HTTP Basic, in-memory `demo/demo123`          |
-
-User lab di `auth_db`: `budi/secret` (ROLE_ACCOUNTANT), `sari/secret` (ROLE_AUDITOR).
-
-Keterbatasan HTTP Basic: kredensial dikirim di **setiap request**, tanpa expiry, tanpa SSO/MFA, tidak bisa dicabut
-per sesi, dan setiap service harus memvalidasi password sendiri. Diganti **JWT / OIDC di Sesi 10**.
-report-service meneruskan header `Authorization` ke journal-service (cikal bakal *token relay*).
+Sesi 8–9 memakai HTTP Basic (kredensial di setiap request, tanpa expiry/SSO/MFA). Sejak Sesi 10 HTTP Basic
+**hanya** dipakai di `POST /api/v1/auth/token` untuk menukar kredensial dengan JWT; semua endpoint lain
+menerima `Authorization: Bearer <JWT>`. Detail di bagian 10.
 
 ## 6. Risiko Distributed Transaction
 
@@ -177,3 +170,86 @@ sequenceDiagram
 sama dengan posting + ledger. Request paralel dengan key sama menunggu row lock transaksi pertama, lalu menerima
 respons tersimpan (`Idempotent-Replayed: true`). Aksi gagal → rollback termasuk klaim key → client boleh mengulang.
 POST tidak pernah di-retry otomatis oleh gateway; client yang me-retry wajib mengirim `Idempotency-Key`.
+
+## 10. Sesi 10 — Spring Security, JWT, RBAC & OWASP
+
+### Alur token
+
+```
+Client ──(1) POST /api/v1/auth/token  -u budi:secret──> gateway :8080 ──> auth-service :8081
+       <─(2) {accessToken: JWT RS256, tokenType: Bearer, expiresIn: 900}─   (private.pem: menandatangani)
+Client ──(3) GET /api/v1/journals  Authorization: Bearer JWT──> gateway ──(4) teruskan + X-Forwarded-*──>
+                                                                journal-service :8082 (public.pem saja)
+                                                                (5) verifikasi signature, iss, aud, exp/nbf
+                                                                    roles -> ROLE_*, company_id -> filter data
+       <─(6) 200 data jurnal (atau 401/403/404)─
+report-service :8083 ──(token relay: JWT user yang sama)──> journal-service
+```
+
+| Claim | Contoh | Dipakai untuk |
+|-------|--------|---------------|
+| `iss` | `https://auth.autochem.id` | `JwtValidators.createDefaultWithIssuer` — token penerbit lain ditolak |
+| `sub` | `budi` | `created_by`, `approved_by`, audit trail |
+| `aud` | `accounting-api` | `JwtClaimValidator` — token untuk aplikasi lain ditolak |
+| `exp`/`iat`/`nbf` | iat + 15 menit | token akses berumur pendek |
+| `jti` | UUID | identitas token (denylist darurat, audit) |
+| `roles` | `["ACCOUNTANT"]` | `JwtAuthenticationConverter` → `ROLE_ACCOUNTANT` → `@PreAuthorize` |
+| `company_id` | `AUTOCHEM-01` | filter data per perusahaan (anti-BOLA) |
+
+### Keputusan desain
+
+- **RS256, bukan HS256.** Private key hanya di auth-service; journal/report-service hanya memegang public key,
+  sehingga service yang bocor tidak bisa membuat token. `kid` di header memudahkan rotasi kunci
+  (`./generate-keys.sh --force`). `NimbusJwtDecoder.withPublicKey` hanya menerima RS256 (`alg: none` ditolak).
+- **Kunci tidak di-commit.** `./generate-keys.sh` membuat `src/main/resources/keys/*.pem` (di `.gitignore`),
+  dipanggil otomatis oleh `start-all.sh`. Produksi: `JWT_PRIVATE_KEY=file:/run/secrets/...` dari secret manager.
+  Test membuat pasangan kunci saat runtime (`TestKeys`, `TestTokens`) sehingga CI tidak butuh file kunci.
+- **Dua filter chain di auth-service.** Chain `/api/v1/auth/token` hanya HTTP Basic: token curian tidak bisa
+  dipakai menerbitkan token baru. Chain lain: resource server JWT.
+- **Role di URL + method.** GET (baca) diatur di `SecurityFilterChain`; aksi tulis dengan `@PreAuthorize`
+  (`@EnableMethodSecurity`) dekat dengan use case-nya.
+- **Aturan berbasis data di service.** Pembuat ≠ penyetuju (`ApprovalService`, plus `CHECK` constraint), jurnal
+  harus `APPROVED` sebelum `POSTED`. Pelanggaran SoD = 403 `Segregation of Duties`.
+- **Anti-BOLA.** `findWithLinesByIdAndCompanyId` menggantikan `findById`; data perusahaan lain → 404 (bukan 403)
+  agar id tidak bisa ditebak. Berlaku juga untuk ledger, neraca saldo, audit trail, snapshot report-service, dan
+  scope Idempotency-Key (key yang sama dari perusahaan lain → 409, bukan replay jurnal kita).
+- **Token relay.** report-service meneruskan JWT user (dari `SecurityContext`, bukan header mentah) lewat OpenFeign
+  `RequestInterceptor` dan `RestClient` interceptor, sehingga journal-service menegakkan role & company yang sama.
+- **Error contract sama.** 401/403 dari filter Spring Security juga berupa ProblemDetail + `correlationId`
+  (`ProblemSecurityHandlers`), detail dibuat umum (alasan teknis hanya di log).
+- **Header forwarding.** Gateway mengirim `X-Forwarded-*` (`trusted-proxies`) dan service memakai
+  `server.forward-headers-strategy=framework`, sehingga `WWW-Authenticate: Bearer resource_metadata=...` memakai
+  host gateway, bukan IP/port internal.
+
+### MFA / SSO dengan OIDC (guided)
+
+Lab memakai auth-service sendiri sebagai penerbit token. Untuk SSO + MFA, penerbit diganti Identity Provider OIDC
+(Keycloak, Azure AD, Google): IdP memverifikasi password + faktor kedua (TOTP/WebAuthn, wajib untuk APPROVER &
+ADMIN), lalu menerbitkan access token. Resource server **tidak berubah** selain sumber kunci:
+
+```yaml
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://sso.example.id/realms/finance   # signature via JWKS issuer
+          audiences: accounting-api                           # tolak token untuk aplikasi lain
+```
+
+Mapping claim `roles` (realm/client role Keycloak) dan `company_id` (user attribute + protocol mapper) tetap
+sama, sehingga `@PreAuthorize`, SoD, dan filter anti-BOLA bekerja tanpa perubahan. Aplikasi web/mobile memakai
+Authorization Code + PKCE; aplikasi tidak pernah menyimpan password.
+
+### OWASP Top 10 di proyek ini
+
+| Risiko | Penerapan |
+|--------|-----------|
+| A01 Broken Access Control | `@PreAuthorize`, filter `company_id` (404), SoD, default deny di report-service |
+| A02 Cryptographic Failures | RS256 2048-bit, password BCrypt, private key tidak di-commit |
+| A03 Injection | JPA/JdbcClient parameter binding (`:param`), tidak ada SQL concat |
+| A04 Insecure Design | Workflow DRAFT → APPROVED → POSTED, segregation of duties |
+| A05 Security Misconfiguration | Stateless + CSRF off hanya untuk API header, actuator terbatas, detail error umum, tidak bocor host internal |
+| A07 Identification & Auth Failures | Token 15 menit, iss/aud/exp/nbf divalidasi, Bearer tidak bisa memperpanjang token |
+| A09 Logging & Monitoring | Tabel `audit_log` (JOURNAL_CREATED/APPROVED/POSTED, ACCOUNT_CREATED, PERIOD_LOCKED), log 401/403 + correlation ID |
+
