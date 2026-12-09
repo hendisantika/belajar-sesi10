@@ -12,6 +12,11 @@ spring:
     gateway:
       server:
         webflux:
+          # ---- Sesi 10: kirim X-Forwarded-* ke service tujuan (filter ini nonaktif tanpa trusted-proxies).
+          # Service memakai server.forward-headers-strategy=framework, sehingga URL di header WWW-Authenticate
+          # memakai host gateway, bukan IP/port internal (OWASP A05). Nilai X-Forwarded-* dari client hanya
+          # dipercaya bila datang dari alamat ini (regex); selain itu diganti nilai dari gateway sendiri.
+          trusted-proxies: ${GATEWAY_TRUSTED_PROXIES:127\.0\.0\.1|0:0:0:0:0:0:0:1}
           # ---- Step 4: timeout global ke service tujuan (wajib; tanpa timeout koneksi bisa tertahan lama) ----
           httpclient:
             connect-timeout: 2000            # ms, ke service tujuan

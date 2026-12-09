@@ -15,6 +15,11 @@ spring:
       cache:
         ttl: 5s                            # lab: cache daftar instance LoadBalancer (default 35 detik)
 
+# Sesi 10 (OWASP A05): hormati X-Forwarded-* dari gateway, sehingga URL yang dibangun service
+# (mis. resource_metadata di header WWW-Authenticate 401) memakai host gateway, bukan IP/port internal.
+server:
+  forward-headers-strategy: framework
+
 management:
   endpoints:
     web:
