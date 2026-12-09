@@ -1,6 +1,6 @@
 # Hasil Uji Sesi 10 — Spring Security, JWT, RBAC & OWASP
 
-Dijalankan: 10-12-2026 05:23:29 WIB lewat `./scenario-test.sh` terhadap stack lokal
+Dijalankan: 10-12-2026 05:27:23 WIB lewat `./scenario-test.sh` terhadap stack lokal
 (`./start-all.sh`: config-server, eureka, auth/journal/report-service, gateway, PostgreSQL).
 Semua request lewat gateway `http://localhost:8080`. User lab (password `secret`):
 
@@ -30,15 +30,15 @@ $ echo "$TOKEN" | cut -d. -f2 | base64 -d | jq
 {
   "sub": "budi",
   "aud": "accounting-api",
-  "nbf": 1796855009,
+  "nbf": 1796855243,
   "company_id": "AUTOCHEM-01",
   "roles": [
     "ACCOUNTANT"
   ],
   "iss": "https://auth.autochem.id",
-  "exp": 1796855909,
-  "iat": 1796855009,
-  "jti": "b91a5881-f4f9-4ca2-ab75-4e4f5750c476"
+  "exp": 1796856143,
+  "iat": 1796855243,
+  "jti": "7d68ac96-37a0-4765-b387-a5ff745b223b"
 }
 ```
 - ✅ Token RS256 dengan kid: `{"kid":"autochem-key-1","alg":"RS256"}`
@@ -55,15 +55,15 @@ $ echo "$TOKEN" | cut -d. -f2 | base64 -d | jq
 GW=http://localhost:8080/api/v1
 curl -i $GW/journals/1                                              # 401
   WWW-Authenticate: Bearer resource_metadata="http://localhost:8080/.well-known/oauth-protected-resource"
-  {"detail":"Token tidak ada, tidak valid, atau sudah kedaluwarsa","status":401,"title":"Unauthorized","correlationId":"53e5a4ef-6985-4f95-b654-e107a751dce4"}
+  {"detail":"Token tidak ada, tidak valid, atau sudah kedaluwarsa","status":401,"title":"Unauthorized","correlationId":"7deb1582-a229-4808-8edd-6a1b7f43dcac"}
 curl -i -H "Authorization: Bearer $TOKEN_SARI" $GW/journals/1      # 200 auditor boleh baca
 curl -i -X POST -H "Authorization: Bearer $TOKEN_SARI" ... $GW/journals   # 403
-  {"detail":"Peran Anda tidak diizinkan melakukan aksi ini","status":403,"title":"Forbidden","correlationId":"e164febc-df02-44b0-8b50-1a68b4674bde"}
-curl -s -X POST -H "Authorization: Bearer $TOKEN_BUDI" ... $GW/journals   # 201 (id 17)
-curl -i -X POST -H "Authorization: Bearer $TOKEN_BUDI" $GW/journals/17/approve   # 403
-curl -i -X POST -H "Authorization: Bearer $TOKEN_RINA" $GW/journals/17/approve   # 204
-curl -s -X POST -H "Authorization: Bearer $TOKEN_BUDI" $GW/journals/17/post      # 200
-  {"entryNo":"JV-2026-0017","status":"POSTED","createdBy":"budi","approvedBy":"rina"}
+  {"detail":"Peran Anda tidak diizinkan melakukan aksi ini","status":403,"title":"Forbidden","correlationId":"e2bf6fb7-4f7a-4daa-8687-f1fb3394ece8"}
+curl -s -X POST -H "Authorization: Bearer $TOKEN_BUDI" ... $GW/journals   # 201 (id 41)
+curl -i -X POST -H "Authorization: Bearer $TOKEN_BUDI" $GW/journals/41/approve   # 403
+curl -i -X POST -H "Authorization: Bearer $TOKEN_RINA" $GW/journals/41/approve   # 204
+curl -s -X POST -H "Authorization: Bearer $TOKEN_BUDI" $GW/journals/41/post      # 200
+  {"entryNo":"JV-2026-0041","status":"POSTED","createdBy":"budi","approvedBy":"rina"}
 ```
 - ✅ Tanpa token -> 401 + `WWW-Authenticate: Bearer` + ProblemDetail
 - ✅ WWW-Authenticate tidak membocorkan host/port internal service (OWASP A05)
@@ -89,7 +89,7 @@ Nilai = status HTTP yang **didapat**; ✅ = sesuai yang diharapkan (dalam kurung
 | `POST /api/v1/periods/{p}/lock` | 403 ✅ | 403 ✅ | 403 ✅ | 200 ✅ | 401 ✅ |
 | `GET /api/v1/audit-logs` | 403 ✅ | 403 ✅ | 200 ✅ | 200 ✅ | 401 ✅ |
 
-Data uji dibuat per run: jurnal DRAFT (approve), jurnal APPROVED (post), kode akun `852328x` (x = kolom).
+Data uji dibuat per run: jurnal DRAFT (approve), jurnal APPROVED (post), kode akun `852723x` (x = kolom).
 Lock periode memakai `2026-01` (idempoten). Sel 403/401 ditolak SEBELUM data disentuh.
 
 ## 4. Validasi token di resource server: signature, alg, iss, aud, exp
@@ -128,9 +128,9 @@ jurnal 6 ada di daftar jurnal budi? false
 ## 6. Segregation of duties: pembuat ≠ penyetuju
 
 ```bash
-# dedi memegang ACCOUNTANT + APPROVER, membuat jurnal 22
-POST /journals/22/approve (dedi) -> 403 {"status":403,"title":"Segregation of Duties","detail":"Pembuat jurnal tidak boleh menyetujui jurnalnya sendiri"}
-POST /journals/22/approve (rina) -> 204
+# dedi memegang ACCOUNTANT + APPROVER, membuat jurnal 46
+POST /journals/46/approve (dedi) -> 403 {"status":403,"title":"Segregation of Duties","detail":"Pembuat jurnal tidak boleh menyetujui jurnalnya sendiri"}
+POST /journals/46/approve (rina) -> 204
 ```
 - ✅ Pembuat menyetujui jurnalnya sendiri -> 403 walau punya role APPROVER
 - ✅ Approver lain -> 204
@@ -139,11 +139,11 @@ POST /journals/22/approve (rina) -> 204
 
 ```json
 GET /audit-logs?limit=5 (sari, AUDITOR) -> 200
-{"action":"JOURNAL_APPROVED","reference":"JV-2026-0022","actor":"rina","occurredAt":"2026-12-09T22:23:32.504302Z"}
-{"action":"JOURNAL_CREATED","reference":"JV-2026-0022","actor":"dedi","occurredAt":"2026-12-09T22:23:32.426400Z"}
-{"action":"JOURNAL_POSTED","reference":"JV-2026-0020","actor":"rina","occurredAt":"2026-12-09T22:23:31.122595Z"}
-{"action":"JOURNAL_POSTED","reference":"JV-2026-0019","actor":"budi","occurredAt":"2026-12-09T22:23:31.079377Z"}
-{"action":"JOURNAL_APPROVED","reference":"JV-2026-0018","actor":"rina","occurredAt":"2026-12-09T22:23:30.976062Z"}
+{"action":"JOURNAL_APPROVED","reference":"JV-2026-0046","actor":"rina","occurredAt":"2026-12-09T22:27:26.058248Z"}
+{"action":"JOURNAL_CREATED","reference":"JV-2026-0046","actor":"dedi","occurredAt":"2026-12-09T22:27:25.986852Z"}
+{"action":"JOURNAL_POSTED","reference":"JV-2026-0044","actor":"rina","occurredAt":"2026-12-09T22:27:25.092472Z"}
+{"action":"JOURNAL_POSTED","reference":"JV-2026-0043","actor":"budi","occurredAt":"2026-12-09T22:27:25.063728Z"}
+{"action":"JOURNAL_APPROVED","reference":"JV-2026-0042","actor":"rina","occurredAt":"2026-12-09T22:27:24.979161Z"}
 GET /audit-logs (budi, ACCOUNTANT) -> 403
 ```
 - ✅ AUDITOR membaca audit trail -> 200

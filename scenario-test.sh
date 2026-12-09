@@ -208,8 +208,10 @@ claims() { # claims ISS AUD IAT EXP
     "$1" "$2" "$3" "$3" "$4" "$RUN_ID"
 }
 VALID="$(forge "$(claims https://auth.autochem.id accounting-api "$NOW" "$((NOW + 900))")")"
-LAST="${TOKEN_BUDI: -1}"; [ "$LAST" = A ] && NEWC=B || NEWC=A
-TAMPERED="${TOKEN_BUDI%?}$NEWC"
+# Ubah karakter PERTAMA signature. Jangan karakter terakhir: pada signature 256 byte, karakter base64url
+# terakhir hanya membawa 2 bit bermakna, sehingga perubahan bisa saja tidak mengubah signature sama sekali.
+SIG="$(echo "$TOKEN_BUDI" | cut -d. -f3)"; [ "${SIG:0:1}" = A ] && NEWC=B || NEWC=A
+TAMPERED="$(echo "$TOKEN_BUDI" | cut -d. -f1-2).$NEWC${SIG:1}"
 ALG_NONE="$(printf '{"alg":"none"}' | b64url).$(echo "$TOKEN_BUDI" | cut -d. -f2)."
 WRONG_ISS="$(forge "$(claims https://evil.example.com accounting-api "$NOW" "$((NOW + 900))")")"
 WRONG_AUD="$(forge "$(claims https://auth.autochem.id payroll-api "$NOW" "$((NOW + 900))")")"
