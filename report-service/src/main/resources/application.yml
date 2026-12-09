@@ -1,0 +1,78 @@
+server:
+  port: ${SERVER_PORT:8083}         # port tetap lokal per service
+spring:
+  application:
+    name: report-service            # = nama file di config-repo & ID di Eureka
+  config:
+    import: "optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}"
+  cloud:
+    # ---- Step 8: konfigurasi OpenFeign ----
+    openfeign:
+      circuitbreaker:
+        enabled: true                               # fallbackFactory aktif
+        alphanumeric-ids:
+          enabled: true                             # nama circuit: JournalClienttrialBalanceLocalDate
+      client:
+        config:
+          default:                                  # semua Feign client
+            connect-timeout: 2000
+            read-timeout: 5000
+            logger-level: basic
+          journal-service:                          # khusus satu client
+            read-timeout: 3000
+            error-decoder: id.autochem.hacktiv8.report.client.JournalErrorDecoder
+    circuitbreaker:
+      resilience4j:
+        # Panggilan Feign tetap di thread request: MDC (correlationId) & header Authorization ikut terbawa.
+        # Konsekuensinya TimeLimiter tidak dipakai untuk Feign; batas waktu = connect/read-timeout di atas.
+        disable-thread-pool: true
+
+# ---- Step 8: Resilience4j ----
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:                                      # dipakai circuit Feign & sebagai dasar instance lain
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 20s
+        permitted-number-of-calls-in-half-open-state: 2
+        register-health-indicator: true
+        ignore-exceptions:                          # 4xx bukan gangguan layanan -> tidak membuka circuit
+          - id.autochem.hacktiv8.report.common.BadRequestException
+          - id.autochem.hacktiv8.report.common.NotFoundException
+          - id.autochem.hacktiv8.report.common.BusinessConflictException
+    instances:
+      journal:                                      # @CircuitBreaker(name = "journal") di LedgerFacade
+        base-config: default
+        sliding-window-size: 20
+        wait-duration-in-open-state: 30s
+  retry:
+    instances:
+      journal:                                      # @Retry(name = "journal"): hanya GET (idempotent)
+        max-attempts: 3
+        wait-duration: 300ms
+        ignore-exceptions:                          # jangan retry error 4xx
+          - id.autochem.hacktiv8.report.common.BadRequestException
+          - id.autochem.hacktiv8.report.common.NotFoundException
+          - id.autochem.hacktiv8.report.common.BusinessConflictException
+          - io.github.resilience4j.circuitbreaker.CallNotPermittedException
+
+management:
+  health:
+    circuitbreakers:
+      enabled: true
+
+logging:
+  level:
+    id.autochem.hacktiv8.report.client.JournalClient: DEBUG   # syarat logger-level Feign tampil
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui               # Swagger UI di /swagger-ui (default springdoc: /swagger-ui.html)
+    url: /openapi.yml               # Swagger UI menampilkan kontrak (contract-first)
+
+# Saat start:
+#   1. ambil report-service.yml + application.yml dari config server (report_db, base-url journal-service)
+#   2. daftar ke Eureka sebagai REPORT-SERVICE
+#   3. OpenFeign @FeignClient("journal-service") -> instance dipilih lewat Eureka (client-side load balancing)
