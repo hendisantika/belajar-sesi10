@@ -1,5 +1,6 @@
 package id.autochem.hacktiv8.journal;
 
+import id.autochem.hacktiv8.journal.security.TestTokens;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -10,6 +11,8 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.RestClient;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -39,6 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 /**
  * End-to-end journal-service dengan PostgreSQL asli: Flyway + seed, posting, trial balance & aturan bisnis.
+ * Sesi 10: setiap request membawa JWT RS256 (budi = ACCOUNTANT, rina = APPROVER, keduanya AUTOCHEM-01);
+ * alur jurnal DRAFT -> APPROVED (rina) -> POSTED.
  * Tanggal "hari ini" dikunci ke 2026-12-03 agar test deterministik. Dilewati bila Docker tidak tersedia.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -59,11 +64,32 @@ class JournalServiceIntegrationTest {
         }
     }
 
+    @DynamicPropertySource
+    static void jwt(DynamicPropertyRegistry registry) {
+        TestTokens.register(registry);
+    }
+
+    static final String BUDI = TestTokens.token("budi", "ACCOUNTANT");
+    static final String RINA = TestTokens.token("rina", "APPROVER");
+
     @Value("${local.server.port}")
     int port;
 
+    /** Default: budi (ACCOUNTANT). */
     RestClient client() {
-        return RestClient.create("http://localhost:" + port);
+        return client(BUDI);
+    }
+
+    RestClient client(String token) {
+        return RestClient.builder().baseUrl("http://localhost:" + port)
+                .defaultHeaders(h -> h.setBearerAuth(token)).build();
+    }
+
+    /** Step 9: rina (APPROVER, bukan pembuat) menyetujui jurnal -> 204. */
+    void approve(Object id) {
+        int status = client(RINA).post().uri("/api/v1/journals/" + id + "/approve")
+                .exchange((req, res) -> res.getStatusCode().value());
+        assertThat(status).isEqualTo(204);
     }
 
     @SuppressWarnings("unchecked")
@@ -121,9 +147,17 @@ class JournalServiceIntegrationTest {
         assertThat(new BigDecimal(before.get("totalDebit").toString())).isEqualByComparingTo("700000000");
 
         var id = created.getBody().get("id");
+        assertThat(created.getBody()).containsEntry("createdBy", "budi");
+
+        // belum disetujui -> tidak boleh diposting
+        var notApproved = postJson("/api/v1/journals/" + id + "/post", Map.of());
+        assertThat(notApproved.getStatusCode().value()).isEqualTo(422);
+        assertThat(notApproved.getBody().get("detail").toString()).contains("belum disetujui");
+
+        approve(id);
         var posted = postJson("/api/v1/journals/" + id + "/post", Map.of());
         assertThat(posted.getStatusCode().value()).isEqualTo(200);
-        assertThat(posted.getBody()).containsEntry("status", "POSTED");
+        assertThat(posted.getBody()).containsEntry("status", "POSTED").containsEntry("approvedBy", "rina");
 
         // Neraca saldo memakai saldo BERSIH: Bank 475 jt -> 460 jt, Beban Sewa 0 -> 15 jt (total tetap 700 jt)
         Map<String, Object> after = getJson("/api/v1/ledger/trial-balance?asOf=2026-12-01");
@@ -198,6 +232,7 @@ class JournalServiceIntegrationTest {
     void duplicatePostingWithSameIdempotencyKeyIsOneMutation() {
         var created = postJson("/api/v1/journals", draft("Sewa idempotent", 1000000));
         var id = created.getBody().get("id");
+        approve(id);
         var key = Map.of("Idempotency-Key", "post-JV-" + id);
         BigDecimal rentBefore = debitOf(getJson("/api/v1/ledger/trial-balance?asOf=2026-12-02"), "6201");
 
@@ -217,6 +252,7 @@ class JournalServiceIntegrationTest {
     @Test
     void concurrentDuplicatePostingsProduceExactlyOneLedgerMutation() throws Exception {
         var id = postJson("/api/v1/journals", draft("Sewa paralel", 2000000)).getBody().get("id");
+        approve(id);
         var key = Map.of("Idempotency-Key", "post-paralel-" + id);
         BigDecimal before = debitOf(getJson("/api/v1/ledger/trial-balance?asOf=2026-12-02"), "6201");
 

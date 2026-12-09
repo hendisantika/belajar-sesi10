@@ -11,6 +11,13 @@ spring:
   config:
     import: "optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}"
 
+# ---- Sesi 10 Step 7: validasi JWT (JwtResourceServerConfig) ----
+jwt:
+  issuer: ${JWT_ISSUER:https://auth.autochem.id}       # iss harus sama
+  audience: ${JWT_AUDIENCE:accounting-api}             # aud harus berisi nilai ini
+  # Hanya PUBLIC key (dibuat ./generate-keys.sh). journal-service tidak bisa menerbitkan token.
+  public-key: ${JWT_PUBLIC_KEY:classpath:keys/public.pem}
+
 springdoc:
   swagger-ui:
     path: /swagger-ui               # Swagger UI di /swagger-ui (default springdoc: /swagger-ui.html)

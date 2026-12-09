@@ -67,4 +67,9 @@ public class Period {
     public boolean isOpen() {
         return status == PeriodStatus.OPEN;
     }
+
+    /** Kunci periode (tutup buku): jurnal di periode ini tidak bisa dibuat/diposting lagi. Idempoten. */
+    public void lock() {
+        status = PeriodStatus.CLOSED;
+    }
 }

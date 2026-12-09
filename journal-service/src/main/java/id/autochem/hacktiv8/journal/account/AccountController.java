@@ -3,10 +3,13 @@ package id.autochem.hacktiv8.journal.account;
 import id.autochem.hacktiv8.journal.account.AccountDtos.AccountResponse;
 import id.autochem.hacktiv8.journal.account.AccountDtos.CreateAccountRequest;
 import id.autochem.hacktiv8.journal.common.PageResponse;
+import id.autochem.hacktiv8.journal.security.CurrentUser;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,9 +36,11 @@ import org.springframework.web.bind.annotation.RestController;
 class AccountController {
 
     private final AccountService service;
+    private final CurrentUser currentUser;
 
-    AccountController(AccountService service) {
+    AccountController(AccountService service, CurrentUser currentUser) {
         this.service = service;
+        this.currentUser = currentUser;
     }
 
     @GetMapping
@@ -49,9 +54,11 @@ class AccountController {
         return service.get(code);
     }
 
+    /** Master data COA: ACCOUNTANT & ADMIN (AUDITOR read-only -> 403). */
     @PostMapping
+    @PreAuthorize("hasAnyRole('ACCOUNTANT', 'ADMIN')")
     @ResponseStatus(HttpStatus.CREATED)
-    AccountResponse create(@Valid @RequestBody CreateAccountRequest request) {
-        return service.create(request);
+    AccountResponse create(@Valid @RequestBody CreateAccountRequest request, Authentication auth) {
+        return service.create(request, currentUser.username(auth), currentUser.companyId(auth));
     }
 }

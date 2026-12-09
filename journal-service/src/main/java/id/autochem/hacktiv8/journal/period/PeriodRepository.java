@@ -20,4 +20,6 @@ public interface PeriodRepository extends JpaRepository<Period, Long> {
 
     @Query("select p from Period p where :date between p.startDate and p.endDate")
     Optional<Period> findContaining(LocalDate date);
+
+    Optional<Period> findByCode(String code);
 }

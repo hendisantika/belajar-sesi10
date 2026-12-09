@@ -42,7 +42,8 @@ public class GatewayRoutesConfig {
                                 .circuitBreaker(c -> c.setName("authCB").setFallbackUri("forward:/fallback/auth"))
                                 .retry(GatewayRoutesConfig::retryGetOnly))
                         .uri("lb://auth-service"))
-                .route("journal", r -> r.path("/api/v1/journals/**", "/api/v1/accounts/**", "/api/v1/ledger/**")
+                .route("journal", r -> r.path("/api/v1/journals/**", "/api/v1/accounts/**", "/api/v1/ledger/**",
+                                "/api/v1/periods/**", "/api/v1/audit-logs/**")
                         .filters(f -> edge(f)
                                 .circuitBreaker(c -> c.setName("journalCB").setFallbackUri("forward:/fallback/journal"))
                                 .retry(GatewayRoutesConfig::retryGetOnly))

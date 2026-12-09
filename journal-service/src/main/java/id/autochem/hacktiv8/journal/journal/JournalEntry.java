@@ -58,6 +58,19 @@ public class JournalEntry {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
+    /** Sesi 10: pemilik data (claim company_id). Semua query jurnal difilter dengan kolom ini (anti-BOLA). */
+    @Column(name = "company_id", nullable = false, updatable = false, length = 30)
+    private String companyId;
+
+    @Column(name = "created_by", nullable = false, updatable = false, length = 50)
+    private String createdBy;
+
+    @Column(name = "approved_by", length = 50)
+    private String approvedBy;
+
+    @Column(name = "approved_at")
+    private Instant approvedAt;
+
     @Column(name = "posted_at")
     private Instant postedAt;
 
@@ -68,10 +81,12 @@ public class JournalEntry {
     protected JournalEntry() {
     }
 
-    public JournalEntry(String entryNo, LocalDate entryDate, String description) {
+    public JournalEntry(String entryNo, LocalDate entryDate, String description, String companyId, String createdBy) {
         this.entryNo = entryNo;
         this.entryDate = entryDate;
         this.description = description;
+        this.companyId = companyId;
+        this.createdBy = createdBy;
     }
 
     public void addLine(Account account, BigDecimal debit, BigDecimal credit, String memo) {
@@ -100,9 +115,26 @@ public class JournalEntry {
         }
     }
 
+    /**
+     * DRAFT -> APPROVED. Aturan "pembuat != penyetuju" dicek di ApprovalService (aturan berbasis data
+     * yang tidak bisa diwakili role saja) dan dijaga lagi oleh CHECK constraint di database.
+     */
+    public void approve(String approver, Instant at) {
+        if (status != JournalStatus.DRAFT) {
+            throw new BusinessRuleException("Jurnal " + entryNo + " berstatus " + status + ", hanya DRAFT yang bisa disetujui");
+        }
+        assertBalanced();
+        status = JournalStatus.APPROVED;
+        approvedBy = approver;
+        approvedAt = at;
+    }
+
     public void markPosted() {
         if (status == JournalStatus.POSTED) {
             throw new BusinessRuleException("Jurnal " + entryNo + " sudah diposting");
+        }
+        if (status != JournalStatus.APPROVED) {
+            throw new BusinessRuleException("Jurnal " + entryNo + " belum disetujui approver");
         }
         assertBalanced();
         status = JournalStatus.POSTED;
@@ -139,6 +171,22 @@ public class JournalEntry {
 
     public Instant getPostedAt() {
         return postedAt;
+    }
+
+    public String getCompanyId() {
+        return companyId;
+    }
+
+    public String getCreatedBy() {
+        return createdBy;
+    }
+
+    public String getApprovedBy() {
+        return approvedBy;
+    }
+
+    public Instant getApprovedAt() {
+        return approvedAt;
     }
 
     public List<JournalLine> getLines() {

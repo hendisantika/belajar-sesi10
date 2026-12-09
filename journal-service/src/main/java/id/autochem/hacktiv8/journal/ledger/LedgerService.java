@@ -40,9 +40,10 @@ public class LedgerService {
         this.clock = clock;
     }
 
-    public TrialBalance trialBalance(LocalDate asOf) {
-        TrialBalance tb = TrialBalance.of(asOf, clock.instant(), ledger.totalsAsOf(asOf));
-        log.info("Neraca saldo per {} dihitung: {} akun, balanced={}", asOf, tb.lines().size(), tb.balanced());
+    /** Neraca saldo satu perusahaan (company_id dari JWT). */
+    public TrialBalance trialBalance(LocalDate asOf, String companyId) {
+        TrialBalance tb = TrialBalance.of(asOf, clock.instant(), ledger.totalsAsOf(asOf, companyId));
+        log.info("Neraca saldo {} per {} dihitung: {} akun, balanced={}", companyId, asOf, tb.lines().size(), tb.balanced());
         return tb;
     }
 
@@ -50,12 +51,12 @@ public class LedgerService {
      * Buku besar satu akun. Saldo berjalan mengikuti saldo normal: akun DEBIT (aset, beban) bertambah
      * di debit, akun KREDIT (kewajiban, ekuitas, pendapatan) bertambah di kredit. Akun tidak dikenal -> 404.
      */
-    public List<AccountLedgerEntry> accountLedger(String accountCode, LocalDate asOf) {
+    public List<AccountLedgerEntry> accountLedger(String accountCode, LocalDate asOf, String companyId) {
         Account account = accounts.findByCode(accountCode);
         boolean debitNormal = account.getNormalBalance() == NormalBalance.DEBIT;
         List<AccountLedgerEntry> result = new ArrayList<>();
         BigDecimal balance = BigDecimal.ZERO.setScale(2);
-        for (LedgerLine l : ledger.linesOf(accountCode, asOf)) {
+        for (LedgerLine l : ledger.linesOf(accountCode, asOf, companyId)) {
             BigDecimal movement = l.debit().subtract(l.credit());
             balance = balance.add(debitNormal ? movement : movement.negate());
             result.add(new AccountLedgerEntry(l.entryDate(), l.entryNo(), l.description(), l.debit(), l.credit(), balance));

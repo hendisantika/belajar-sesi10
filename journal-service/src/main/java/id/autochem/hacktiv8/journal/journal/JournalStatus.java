@@ -11,5 +11,7 @@ package id.autochem.hacktiv8.journal.journal;
  * Time: 04.10
  */
 public enum JournalStatus {
-    DRAFT, POSTED
+    DRAFT,      // dibuat ACCOUNTANT
+    APPROVED,   // disetujui APPROVER (bukan pembuatnya) - Sesi 10
+    POSTED      // masuk general ledger
 }

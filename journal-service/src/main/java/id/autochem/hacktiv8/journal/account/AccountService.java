@@ -2,9 +2,11 @@ package id.autochem.hacktiv8.journal.account;
 
 import id.autochem.hacktiv8.journal.account.AccountDtos.AccountResponse;
 import id.autochem.hacktiv8.journal.account.AccountDtos.CreateAccountRequest;
+import id.autochem.hacktiv8.journal.audit.AuditEvent;
 import id.autochem.hacktiv8.journal.common.BusinessRuleException;
 import id.autochem.hacktiv8.journal.common.NotFoundException;
 import id.autochem.hacktiv8.journal.common.PageResponse;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
@@ -25,9 +27,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class AccountService {
 
     private final AccountRepository accounts;
+    private final ApplicationEventPublisher events;
 
-    public AccountService(AccountRepository accounts) {
+    public AccountService(AccountRepository accounts, ApplicationEventPublisher events) {
         this.accounts = accounts;
+        this.events = events;
     }
 
     public PageResponse<AccountResponse> list(int page, int size) {
@@ -45,10 +49,12 @@ public class AccountService {
     }
 
     @Transactional
-    public AccountResponse create(CreateAccountRequest request) {
+    public AccountResponse create(CreateAccountRequest request, String createdBy, String companyId) {
         if (accounts.existsByCode(request.code())) {
             throw new BusinessRuleException("Kode akun " + request.code() + " sudah dipakai");
         }
-        return AccountResponse.from(accounts.save(new Account(request.code(), request.name(), request.type())));
+        var saved = accounts.save(new Account(request.code(), request.name(), request.type()));
+        events.publishEvent(new AuditEvent("ACCOUNT_CREATED", saved.getCode(), createdBy, companyId));
+        return AccountResponse.from(saved);
     }
 }

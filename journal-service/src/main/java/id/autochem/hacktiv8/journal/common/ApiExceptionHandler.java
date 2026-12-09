@@ -33,6 +33,12 @@ class ApiExceptionHandler {
         return problem(HttpStatus.NOT_FOUND, "Not Found", e.getMessage());
     }
 
+    /** Role benar, tetapi aturan berbasis data menolak (pembuat jurnal menyetujui jurnalnya sendiri). */
+    @ExceptionHandler(SegregationOfDutiesException.class)
+    ProblemDetail segregationOfDuties(SegregationOfDutiesException e) {
+        return problem(HttpStatus.FORBIDDEN, "Segregation of Duties", e.getMessage());
+    }
+
     @ExceptionHandler(BusinessRuleException.class)
     ProblemDetail businessRule(BusinessRuleException e) {
         return problem(HttpStatus.UNPROCESSABLE_CONTENT, "Business Rule Violation", e.getMessage());

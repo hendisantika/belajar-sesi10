@@ -44,12 +44,14 @@ public final class JournalDtos {
     }
 
     public record JournalResponse(Long id, String entryNo, LocalDate entryDate, String description,
-                                  JournalStatus status, Instant postedAt,
-                                  BigDecimal totalDebit, BigDecimal totalCredit, List<LineResponse> lines) {
+                                  JournalStatus status, String createdBy, String approvedBy, Instant approvedAt,
+                                  Instant postedAt, BigDecimal totalDebit, BigDecimal totalCredit,
+                                  List<LineResponse> lines) {
 
         public static JournalResponse from(JournalEntry j) {
             return new JournalResponse(j.getId(), j.getEntryNo(), j.getEntryDate(), j.getDescription(),
-                    j.getStatus(), j.getPostedAt(), j.totalDebit(), j.totalCredit(),
+                    j.getStatus(), j.getCreatedBy(), j.getApprovedBy(), j.getApprovedAt(),
+                    j.getPostedAt(), j.totalDebit(), j.totalCredit(),
                     j.getLines().stream().map(LineResponse::from).toList());
         }
     }
