@@ -20,17 +20,17 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/auth")
 class AuthController {
 
-    @GetMapping("/me")                              // siapa saya & apa peran saya
+    @GetMapping("/me")                              // siapa saya & apa peran saya (dari JWT)
     MeResponse me(Authentication auth) {
         return new MeResponse(
                 auth.getName(),
                 auth.getAuthorities().stream()
                         .map(GrantedAuthority::getAuthority)
-                        // Spring Security 7 juga menambahkan authority faktor (mis. FACTOR_PASSWORD)
+                        // Spring Security 7 juga menambahkan authority faktor (mis. FACTOR_BEARER)
                         .filter(a -> a.startsWith("ROLE_"))
                         .sorted()
                         .toList());
     }
 }
-// curl -u budi:secret http://localhost:8080/api/v1/auth/me
+// curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/auth/me
 //   {"username":"budi","roles":["ROLE_ACCOUNTANT"]}

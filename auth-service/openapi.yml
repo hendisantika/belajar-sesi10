@@ -1,22 +1,39 @@
 openapi: 3.0.3
 info:
   title: Auth Service
-  version: 1.0.0
+  version: 1.1.0
   description: |
-    Pemilik data user, role & credential (auth_db).
-    Konsumen: gateway & semua service.
-    Keamanan lab: HTTP Basic. Produksi: JWT/OIDC (Sesi 10).
+    Pemilik data user, role & credential (auth_db) dan penerbit JWT RS256 (Sesi 10).
+    Alur: POST /api/v1/auth/token dengan HTTP Basic -> access token JWT (15 menit) ->
+    kirim di header `Authorization: Bearer <token>` ke semua endpoint lain.
+
+    User lab (password `secret`): budi (ACCOUNTANT), rina (APPROVER), sari (AUDITOR), admin (ADMIN)
+    di AUTOCHEM-01, dan andi (ACCOUNTANT) di AUTOCHEM-02.
 servers:
   - url: http://localhost:8080
     description: via API Gateway
   - url: http://localhost:8081
     description: langsung ke auth-service
 security:
-  - basicAuth: [ ]
+  - bearerAuth: [ ]
 paths:
+  /api/v1/auth/token:
+    post:
+      summary: Tukar kredensial (HTTP Basic) dengan access token JWT
+      operationId: token
+      security:
+        - basicAuth: [ ]
+      responses:
+        "200":
+          description: Access token RS256 berisi iss, sub, aud, exp, iat, nbf, jti, roles, company_id
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Token" }
+              example: { accessToken: "eyJraWQiOiJhdXRvY2hlbS1rZXktMSIsImFsZyI6IlJTMjU2In0...", tokenType: Bearer, expiresIn: 900 }
+        "401": { description: Kredensial salah / tidak dikirim (Bearer tidak diterima di endpoint ini) }
   /api/v1/auth/me:
     get:
-      summary: Informasi user yang sedang login
+      summary: Informasi user dari access token
       operationId: me
       responses:
         "200":
@@ -25,13 +42,24 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Me" }
               example: { username: budi, roles: [ ROLE_ACCOUNTANT ] }
-        "401": { description: Unauthorized }
+        "401": { description: Token tidak ada, signature salah, issuer/audience salah, atau kedaluwarsa }
 components:
   securitySchemes:
     basicAuth:
       type: http
       scheme: basic
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   schemas:
+    Token:
+      type: object
+      required: [ accessToken, tokenType, expiresIn ]
+      properties:
+        accessToken: { type: string }
+        tokenType: { type: string, example: Bearer }
+        expiresIn: { type: integer, format: int64, description: detik, example: 900 }
     Me:
       type: object
       required: [ username, roles ]

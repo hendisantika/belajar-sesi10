@@ -7,6 +7,17 @@ spring:
   config:
     import: "optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}"
 
+# ---- Sesi 10 Step 2: properti JWT (JwtProperties) ----
+jwt:
+  issuer: ${JWT_ISSUER:https://auth.autochem.id}
+  audience: ${JWT_AUDIENCE:accounting-api}
+  access-token-ttl: ${JWT_ACCESS_TOKEN_TTL:15m}        # token akses berumur pendek
+  key-id: ${JWT_KEY_ID:autochem-key-1}                 # kid di header JWT (rotasi kunci)
+  # Kunci dibaca dari file PEM (buat dengan ./generate-keys.sh). Folder keys/ masuk .gitignore.
+  # Produksi: dari secret manager / Kubernetes Secret, mis. JWT_PRIVATE_KEY=file:/run/secrets/jwt-private.pem
+  private-key: ${JWT_PRIVATE_KEY:classpath:keys/private.pem}
+  public-key: ${JWT_PUBLIC_KEY:classpath:keys/public.pem}
+
 springdoc:
   swagger-ui:
     path: /swagger-ui               # Swagger UI di /swagger-ui (default springdoc: /swagger-ui.html)
@@ -14,5 +25,6 @@ springdoc:
 
 # Saat start:
 #   1. ambil auth-service.yml + application.yml dari config server (datasource auth_db)
-#   2. Flyway membuat tabel users & authorities
+#   2. Flyway membuat tabel users, authorities & user_profile (company_id)
 #   3. daftar ke Eureka sebagai AUTH-SERVICE
+#   4. POST /api/v1/auth/token (HTTP Basic) -> JWT RS256 berumur 15 menit

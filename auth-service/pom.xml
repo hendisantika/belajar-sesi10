@@ -12,7 +12,7 @@
 
     <artifactId>auth-service</artifactId>
     <name>auth-service</name>
-    <description>auth-service :8081 - pemilik data user, role &amp; credential (auth_db)</description>
+    <description>auth-service :8081 - pemilik data user, role &amp; credential (auth_db), penerbit JWT RS256</description>
 
     <dependencies>
         <dependency>
@@ -22,6 +22,11 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <!-- Sesi 10: JwtEncoder/JwtDecoder (Nimbus) untuk menerbitkan & memverifikasi JWT RS256 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

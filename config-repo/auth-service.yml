@@ -10,4 +10,5 @@ spring:
 info:
   service:
     owner: auth-service
-    data: users, authorities
+    data: users, authorities, user_profile (company_id)
+# Properti JWT (issuer, audience, TTL, lokasi kunci) ada di auth-service/src/main/resources/application.yml

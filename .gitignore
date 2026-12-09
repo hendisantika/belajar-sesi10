@@ -29,3 +29,8 @@ target/
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+
+# Sesi 10: kunci RSA JWT (dibuat ./generate-keys.sh). JANGAN commit private key.
+keys/
+**/src/main/resources/keys/
+*.pem
