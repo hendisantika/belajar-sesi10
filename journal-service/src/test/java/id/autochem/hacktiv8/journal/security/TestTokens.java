@@ -50,6 +50,10 @@ public final class TestTokens {
     private TestTokens() {
     }
 
+    public static RSAPublicKey publicKey() {
+        return (RSAPublicKey) PAIR.getPublic();
+    }
+
     public static void register(DynamicPropertyRegistry registry) {
         registry.add("jwt.public-key", () -> "-----BEGIN PUBLIC KEY-----\n"
                 + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(PAIR.getPublic().getEncoded())

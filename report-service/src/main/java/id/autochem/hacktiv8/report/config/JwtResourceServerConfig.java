@@ -31,7 +31,7 @@ import java.util.List;
 public class JwtResourceServerConfig {
 
     @Bean
-    JwtDecoder jwtDecoder(@Value("${jwt.public-key}") RSAPublicKey publicKey,
+    public JwtDecoder jwtDecoder(@Value("${jwt.public-key}") RSAPublicKey publicKey,
                           @Value("${jwt.issuer}") String issuer,
                           @Value("${jwt.audience}") String audience) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(publicKey).build();   // hanya RS256
