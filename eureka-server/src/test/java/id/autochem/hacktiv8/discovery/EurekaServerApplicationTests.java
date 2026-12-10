@@ -23,4 +23,19 @@ class EurekaServerApplicationTests {
 
         assertThat(apps).contains("applications");
     }
+
+    /**
+     * Regresi issue #10: spring-cloud-netflix-eureka-server 5.1.0 merilis wro.js 2 byte ("\n?") dan wro.css
+     * tanpa Bootstrap, sehingga dashboard error "Unexpected token '?'" dan berantakan. Bundle yang benar
+     * di-override dari src/main/resources/static/eureka.
+     */
+    @Test
+    void dashboardAssetsAreValidBundles() {
+        RestClient client = RestClient.create("http://localhost:" + port);
+        String js = client.get().uri("/eureka/js/wro.js").retrieve().body(String.class);
+        String css = client.get().uri("/eureka/css/wro.css").retrieve().body(String.class);
+
+        assertThat(js).hasSizeGreaterThan(50_000).contains(".bootstrap=");
+        assertThat(css).hasSizeGreaterThan(100_000).contains("Bootstrap v5");
+    }
 }
