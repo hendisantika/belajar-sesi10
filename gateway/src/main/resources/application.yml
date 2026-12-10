@@ -86,8 +86,9 @@ gateway:
   legacy-uri: ${LEGACY_URI:http://localhost:8000}   # aplikasi lama (Laravel) di belakang /legacy/** (strangler fig)
 
 # Swagger UI terpusat: http://localhost:8080/swagger-ui
-# Pilih service lewat dropdown "Select a definition". Server default di setiap kontrak adalah
-# http://localhost:8080, jadi "Try it out" langsung lewat gateway (satu origin, tanpa CORS).
+# Pilih service lewat dropdown "Select a definition". Server default di setiap kontrak relatif ("/"),
+# jadi "Try it out" memanggil gateway di host yang sama dengan halaman (localhost, 127.0.0.1, IP LAN, domain)
+# = satu origin, tanpa CORS.
 springdoc:
   swagger-ui:
     path: /swagger-ui

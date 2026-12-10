@@ -10,8 +10,13 @@ info:
     User lab (password `secret`): budi (ACCOUNTANT), rina (APPROVER), sari (AUDITOR), admin (ADMIN)
     di AUTOCHEM-01, dan andi (ACCOUNTANT) di AUTOCHEM-02.
 servers:
+  # Relatif: Swagger UI memanggil host tempat halaman dibuka (same-origin, tanpa CORS), baik lewat
+  # localhost, 127.0.0.1, IP LAN maupun domain. Dari gateway (:8080/swagger-ui) = via API Gateway;
+  # dari Swagger UI service ini (:8081/swagger-ui) = langsung ke auth-service.
+  - url: /
+    description: host halaman ini (via API Gateway bila dibuka dari gateway :8080/swagger-ui)
   - url: http://localhost:8080
-    description: via API Gateway
+    description: via API Gateway (localhost)
   - url: http://localhost:8081
     description: langsung ke auth-service
 security:

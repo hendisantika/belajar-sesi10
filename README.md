@@ -109,9 +109,10 @@ POSTGRES_PORT=55432 ./start-all.sh      # bila port 5432 sudah dipakai PostgreSQ
 ```
 
 > **Swagger UI & CORS:** Swagger UI tersedia di gateway (`http://localhost:8080/swagger-ui`) dan di tiap service
-> (`:8081`–`:8083/swagger-ui`). Server default kontrak adalah gateway `http://localhost:8080`, jadi "Try it out" dari
-> origin lain bersifat cross-origin. CORS gateway default mengizinkan `http://localhost:[*]` dan `http://127.0.0.1:[*]`
-> (dev). Untuk produksi batasi dengan `GATEWAY_CORS_ORIGINS=https://app.example.id`.
+> (`:8081`–`:8083/swagger-ui`). Server default kontrak relatif (`/`), jadi "Try it out" memanggil host halaman itu
+> sendiri (same-origin) — termasuk saat dibuka lewat IP LAN, mis. `http://192.168.1.7:8080/swagger-ui`.
+> Frontend di origin lain (mis. `:3000`) melewati CORS gateway: default dev `http://localhost:[*]` dan
+> `http://127.0.0.1:[*]`; untuk produksi/LAN atur `GATEWAY_CORS_ORIGINS=https://app.example.id,http://192.168.1.*:[*]`.
 
 > Sudah pernah menjalankan stack Sesi 9? Volume PostgreSQL Sesi 10 terpisah (`autochem-postgres-sesi10`), jadi
 > migrasi berjalan dari awal.

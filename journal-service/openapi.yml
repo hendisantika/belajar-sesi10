@@ -22,8 +22,13 @@ info:
     | POST /api/v1/periods/{code}/lock | 403 | 403 | 403 | 200 | 401 |
     | GET /api/v1/audit-logs | 403 | 403 | 200 | 200 | 401 |
 servers:
+  # Relatif: Swagger UI memanggil host tempat halaman dibuka (same-origin, tanpa CORS), baik lewat
+  # localhost, 127.0.0.1, IP LAN maupun domain. Dari gateway (:8080/swagger-ui) = via API Gateway;
+  # dari Swagger UI service ini (:8082/swagger-ui) = langsung ke journal-service.
+  - url: /
+    description: host halaman ini (via API Gateway bila dibuka dari gateway :8080/swagger-ui)
   - url: http://localhost:8080
-    description: via API Gateway
+    description: via API Gateway (localhost)
   - url: http://localhost:8082
     description: langsung ke journal-service
 security:

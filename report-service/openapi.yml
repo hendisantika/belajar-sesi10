@@ -12,8 +12,13 @@ info:
     Tanpa token / token tidak valid -> 401, role lain -> 403. Token yang sama diteruskan ke journal-service
     (token relay) dan neraca saldo serta snapshot-nya dipisah per `company_id` dari token.
 servers:
+  # Relatif: Swagger UI memanggil host tempat halaman dibuka (same-origin, tanpa CORS), baik lewat
+  # localhost, 127.0.0.1, IP LAN maupun domain. Dari gateway (:8080/swagger-ui) = via API Gateway;
+  # dari Swagger UI service ini (:8083/swagger-ui) = langsung ke report-service.
+  - url: /
+    description: host halaman ini (via API Gateway bila dibuka dari gateway :8080/swagger-ui)
   - url: http://localhost:8080
-    description: via API Gateway
+    description: via API Gateway (localhost)
   - url: http://localhost:8083
     description: langsung ke report-service
 security:
