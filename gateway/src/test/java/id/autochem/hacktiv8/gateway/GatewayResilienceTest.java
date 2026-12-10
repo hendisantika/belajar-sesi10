@@ -237,6 +237,46 @@ class GatewayResilienceTest {
         assertThat(exchange("OPTIONS", "/api/v1/journals", headers, null).getStatusCode().value()).isEqualTo(403);
     }
 
+    /**
+     * Regresi issue #11: Swagger UI service (:8081) atau gateway yang dibuka lewat 127.0.0.1 memanggil
+     * http://localhost:8080 (server default openapi.yml) -> cross-origin. Login & akses Bearer harus lolos CORS.
+     */
+    @Test
+    void corsAllowsLocalSwaggerUiOriginsForLoginAndBearerCalls() {
+        for (String origin : new String[]{"http://localhost:8081", "http://localhost:8083", "http://127.0.0.1:8080"}) {
+            var preflight = new HttpHeaders();
+            preflight.set("Origin", origin);
+            preflight.set("Access-Control-Request-Method", "POST");
+            preflight.set("Access-Control-Request-Headers", "authorization");
+
+            var login = exchange("OPTIONS", "/api/v1/auth/token", preflight, null);
+            assertThat(login.getStatusCode().value()).as("preflight login dari %s", origin).isEqualTo(200);
+            assertThat(login.getHeaders().getFirst("Access-Control-Allow-Origin")).isEqualTo(origin);
+            assertThat(login.getHeaders().getFirst("Access-Control-Allow-Headers")).containsIgnoringCase("authorization");
+
+            // route report hanya GET: preflight-nya tetap harus dijawab gateway
+            var reportPreflight = new HttpHeaders();
+            reportPreflight.set("Origin", origin);
+            reportPreflight.set("Access-Control-Request-Method", "GET");
+            reportPreflight.set("Access-Control-Request-Headers", "authorization");
+            var report = exchange("OPTIONS", "/api/v1/reports/trial-balance", reportPreflight, null);
+            assertThat(report.getStatusCode().value()).as("preflight report dari %s", origin).isEqualTo(200);
+            assertThat(report.getHeaders().getFirst("Access-Control-Allow-Origin")).isEqualTo(origin);
+
+            var call = new HttpHeaders();
+            call.set("Origin", origin);
+            call.setBearerAuth("token-uji");
+            var res = exchange("GET", "/api/v1/accounts", call, null);
+            assertThat(res.getHeaders().getFirst("Access-Control-Allow-Origin")).as("GET dari %s", origin).isEqualTo(origin);
+            assertThat(res.getHeaders().get("Access-Control-Allow-Origin")).hasSize(1);
+        }
+
+        var evil = new HttpHeaders();
+        evil.set("Origin", "http://localhost.evil.example:8080");
+        evil.set("Access-Control-Request-Method", "POST");
+        assertThat(exchange("OPTIONS", "/api/v1/auth/token", evil, null).getStatusCode().value()).isEqualTo(403);
+    }
+
     @Test
     void payloadLargerThan2MbIsRejected() {
         String big = "{\"x\":\"" + "a".repeat(2 * 1024 * 1024 + 10) + "\"}";

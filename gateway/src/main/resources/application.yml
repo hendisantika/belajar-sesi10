@@ -30,7 +30,11 @@ spring:
           globalcors:
             cors-configurations:
               '[/api/**]':
-                allowed-origins: "${GATEWAY_CORS_ORIGINS:http://localhost:3000}"
+                # Origin = pola (port [*]): default dev mengizinkan halaman di localhost/127.0.0.1 port mana pun,
+                # mis. frontend :3000 dan Swagger UI tiap service (:8081-:8083) yang "Try it out"-nya memanggil
+                # gateway :8080 (cross-origin). Produksi: GATEWAY_CORS_ORIGINS=https://app.autochem.id,...
+                # Tanpa allow-credentials: autentikasi lewat header Authorization (Basic/Bearer), bukan cookie.
+                allowed-origin-patterns: "${GATEWAY_CORS_ORIGINS:http://localhost:[*],http://127.0.0.1:[*]}"
                 allowed-methods: [ GET, POST, PUT, PATCH, DELETE, OPTIONS ]
                 allowed-headers: "*"
                 exposed-headers: [ X-Correlation-Id, Idempotent-Replayed, Location ]

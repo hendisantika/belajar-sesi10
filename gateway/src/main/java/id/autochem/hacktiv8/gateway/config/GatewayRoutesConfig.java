@@ -9,6 +9,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.web.cors.reactive.CorsUtils;
+import org.springframework.web.server.ServerWebExchange;
 import org.springframework.util.unit.DataSize;
 
 /**
@@ -49,7 +52,7 @@ public class GatewayRoutesConfig {
                                 .retry(GatewayRoutesConfig::retryGetOnly))
                         .uri("lb://journal-service"))
                 .route("report", r -> r.path("/api/v1/reports/**")
-                        .and().method(HttpMethod.GET)                                   // hanya GET
+                        .and().predicate(GatewayRoutesConfig::isGetOrGetPreflight)      // hanya GET (+ preflight-nya)
                         .filters(f -> edge(f)
                                 .circuitBreaker(c -> c.setName("reportCB").setFallbackUri("forward:/fallback/report"))
                                 .retry(GatewayRoutesConfig::retryGetOnly))
@@ -71,6 +74,20 @@ public class GatewayRoutesConfig {
                         "RETAIN_FIRST")
                 .setRequestSize(DataSize.ofMegabytes(2))                              // payload > 2MB -> 413
                 .addRequestHeader(GATEWAY_HEADER, "autochem");
+    }
+
+    /**
+     * Route report hanya menerima GET. Preflight CORS dari browser memakai method OPTIONS: tanpa ini tidak ada
+     * route yang cocok, globalcors tidak dijalankan, dan browser memblokir GET lintas origin (issue #11).
+     * Preflight dijawab gateway sendiri (tidak diteruskan ke report-service); POST/PUT tetap tidak ter-route.
+     */
+    static boolean isGetOrGetPreflight(ServerWebExchange exchange) {
+        ServerHttpRequest request = exchange.getRequest();
+        if (HttpMethod.GET.equals(request.getMethod())) {
+            return true;
+        }
+        return CorsUtils.isPreFlightRequest(request)
+                && HttpMethod.GET.equals(request.getHeaders().getAccessControlRequestMethod());
     }
 
     /**
